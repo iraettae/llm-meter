@@ -1,0 +1,106 @@
+# llm-meter
+
+A gateway to OpenAI-compatible LLM providers that answers two questions a plain proxy cannot:
+**who burned the budget**, and **what happened while the provider was down**.
+
+> **Scope, stated up front.** Text-only chat completions, a single `choice`, no tools, no images,
+> no non-chat endpoints. This is a depth project, not a breadth project. If you need routing across
+> many providers with fallbacks, you want [LiteLLM](https://github.com/BerriAI/litellm), and the
+> Prior art section below says so honestly.
+
+> **Every decision is written down.** Every architectural choice is recorded in
+> [`docs/adr/`](docs/adr/) with the alternatives that were rejected and why. Three of those
+> decisions overrule the original plan, because checking it against 2026 reality broke it:
+> see [`docs/dependency-audit.md`](docs/dependency-audit.md).
+
+**Status: pre-v0.1.0, under construction.** This README grows with the code. Sections marked
+"not yet" are not yet. Nothing here claims to be production-ready and nothing here is measured on
+a real provider.
+
+## Why this exists
+
+Five Telegram bots for five different customers talk to an LLM through one shared API key. At
+night the provider starts returning 429. The bots go quiet. In the morning the customer writes
+"it's broken". The bot logs contain one line about an exception.
+
+How many requests failed? How much money was burned for nothing? Which customer's traffic did it?
+There is no answer, because the key is shared and nobody was counting.
+
+A month later the invoice arrives, twice the expected size.
+
+The unit of accounting here is not a request. It is money. That is why this project has an
+append-only ledger, two-phase charging, and a `402` that is returned **before** the provider is
+called rather than after.
+
+## How it is built
+
+Three processes and one fake internet, all from a single `docker compose up`.
+
+| Process | Job |
+|---|---|
+| `api` | auth, rate limit, budget reservation, ledger `hold`, provider call, `commit` + `outbox` in one transaction |
+| `worker` | drains `outbox`, releases the Redis reservation idempotently, rolls up hourly usage, reconciles drift |
+| `fake-upstream` | an OpenAI-compatible provider that lies on command: 429 with `Retry-After`, 503, slow per-token generation, SSE cut in half, missing or wrong `usage` |
+
+Storage split, which is the answer to the main interview question about this project:
+
+- **PostgreSQL is the source of truth.** `api` writes the `commit` row and the `outbox` row in one
+  transaction. Postgres stays authoritative even while the worker is dead.
+- **Redis is a fast counter that is allowed to be wrong** within a bound we measure and publish.
+
+Between them: an outbox, a reconciler, and a declared CAP compromise. Not a distributed
+transaction.
+
+## Design decisions
+
+Every one of these has an ADR with the rejected alternatives.
+
+- [0001](docs/adr/0001-outbox-without-a-queue-framework.md) The outbox **is** the queue.
+  `FOR UPDATE SKIP LOCKED` plus a transactional advisory lock, no broker. The planned "ARQ vs
+  Celery" ADR died when it turned out ARQ pins `redis-py < 6` and is incompatible with this
+  project's own test infrastructure, and that Celery has no native asyncio worker at all.
+- [0002](docs/adr/0002-readyz-hard-postgres-soft-redis.md) `/readyz` fails hard on Postgres, soft
+  on Redis. A component we explicitly allow to fail must not drop every instance out of the load
+  balancer.
+- [0003](docs/adr/0003-budget-fail-open-degrade-to-postgres.md) With Redis down, budget enforcement
+  degrades **to Postgres** rather than failing open or closed. The degraded path is stricter than
+  the fast path, and that is worth saying out loud.
+- [0004](docs/adr/0004-money-representation-pico-usd.md) Money is `pico_usd` (1e-12 USD) as
+  `BIGINT`. Not `micro_usd`: one micro_usd buys 357 cached DeepSeek tokens, so rounding per row
+  would make short cheap requests free. Cost is an exact product of two integers, never a division.
+- [0005](docs/adr/0005-staying-on-httpx.md) `httpx` has had no stable release since 2024-12-06.
+  We stay on it deliberately, and the migration trigger is written down in advance.
+
+## Limitations
+
+Written before an interviewer gets to write them for us.
+
+- Per-tenant period budget is capped at **$9,007.19**. Redis Lua compares in IEEE-754 doubles, and
+  integers are exact only below 2^53 pico_usd. The ledger stays exact regardless. Raising the cap
+  has a known price, see ADR 0004.
+- The append-only ledger is enforced by `REVOKE` plus an `ENABLE ALWAYS` trigger. **A superuser
+  bypasses both.** This is a guard rail against our own code, not a security boundary.
+- While Redis is down, the rate limiter genuinely fails open. A sliding window cannot be rebuilt
+  from a ledger: the ledger knows about money, not about frequency.
+- There is a window between the Redis reservation and the Postgres `hold`. The process can die
+  inside it. This is not fixed by a distributed transaction; it is fixed by the reconciler, and
+  the tolerated drift will be published here as a number once measured.
+- A stream is never retried after the first chunk has been handed to the client.
+- `tiktoken` does not know the encoding of current flagship models, so prompt estimates for them
+  are marked `heuristic`, not `tokenizer`.
+
+## Quick start
+
+Not yet. Comes with v0.1.0.
+
+## Prior art
+
+Not yet: written before v0.1.0, and it will not contain the phrase "nothing like this exists".
+
+## Running the tests
+
+Not yet. Comes with v0.1.0.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
