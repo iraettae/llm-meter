@@ -114,6 +114,15 @@ pretty = true
 module = ["testcontainers.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# hypothesis types @given as returning Callable[..., None]: it deliberately erases the
+# signature of the function it decorates, and pytest.mark.parametrize does much the same.
+# disallow_any_decorated is stricter than --strict and stays ON for src/. Turning it off
+# for tests is a written-down exception, which beats sprinkling `# type: ignore` over
+# every property test and calling the result strict.
+module = ["tests.*"]
+disallow_any_decorated = false
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 # pytest-asyncio 1.4 deprecates overriding event_loop_policy and will change this
