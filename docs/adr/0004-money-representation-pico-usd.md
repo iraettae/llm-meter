@@ -255,6 +255,19 @@ tokens". При `effort=medium` и `max_completion_tokens=1024` можно по�
 - `tests/test_money_units.py::test_cost_identity_is_exact`: hypothesis, для случайных
   `tokens` и `price_per_1m_micro_usd` стоимость, посчитанная через `Fraction`, совпадает с
   целочисленным произведением бит в бит. Краснеет при любом делении в `money/units.py`.
+
+  Оговорка, которая стоила отдельного коммита. Область значений в этом тесте это КОНТРАКТ
+  функции (BIGINT), а не то, что бывает у одного запроса. С реалистичными границами
+  (`tokens <= 2e6`, `price <= 2e8`) произведение не переваливает за 2^53, а там float64
+  ещё точен, и float-реализация проходит тест. Тест, который не может упасть, доказательством
+  не является. С честной областью hypothesis сам находит границу:
+  `Fraction(9007199267624780) != Fraction(9007199267624781)`, то есть первое место сразу за
+  2^53 = 9 007 199 254 740 992. Тот же предел, из-за которого выше стоит CHECK на бюджет.
+
+- `tests/test_money_units.py::test_float_arithmetic_would_silently_lose_pico_usd`:
+  детерминированный случай, показывающий сам механизм: выше 2^53 float64 не представляет
+  нечётные целые вообще. Первый assert демонстрирует опасность, второй говорит, что мы ей
+  не подвержены.
 - `tests/test_ledger_append_only.py::test_update_on_ledger_raises`: `UPDATE` по леджеру
   под ролью приложения кидает исключение. Краснеет, если снять `ENABLE ALWAYS` с триггера.
 - `tests/test_budget.py::test_exhausted_budget_402_before_upstream`: fake-upstream не получил

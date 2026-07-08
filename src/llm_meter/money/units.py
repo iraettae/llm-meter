@@ -71,7 +71,7 @@ def cost_pico_usd(tokens: int, price: MicroUsdPerMillionTokens) -> PicoUsd:
         raise ValueError(f"token count must not be negative, got {tokens}")
     if price < 0:
         raise ValueError(f"price must not be negative, got {price}")
-    return PicoUsd(int(float(tokens) * float(price)))  # SABOTAGE
+    return PicoUsd(tokens * price)
 
 
 def price_from_usd_per_1m(published: str | Decimal) -> MicroUsdPerMillionTokens:

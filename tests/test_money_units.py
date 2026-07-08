@@ -25,10 +25,18 @@ from llm_meter.money import (
     price_from_usd_per_1m,
 )
 
-# Bounds picked from the real price sheet, not from a hat.
-# The most expensive published output price is gpt-5.5-pro at $180/1M = 180_000_000.
-tokens_st = st.integers(min_value=0, max_value=2_000_000)
-prices_st = st.integers(min_value=0, max_value=200_000_000)
+# The domain is the function's contract, NOT the inputs a single request happens to have.
+#
+# This bound was wrong once, and the mistake is worth keeping in the comment. Realistic
+# per-request values (tokens <= 2e6, price <= 2e8) put the product below 2**53, where
+# float64 is still exact. A float implementation of `cost_pico_usd` therefore PASSED the
+# identity test. The test proved nothing until the domain reached the range where the
+# ledger's BIGINT can go and float64 cannot: above 2**53 = 9_007_199_254_740_992.
+#
+# 10**9 * 10**9 = 1e18, comfortably inside BIGINT (9.22e18) and far above 2**53.
+BIGINT_MAX = 2**63 - 1
+tokens_st = st.integers(min_value=0, max_value=10**9)
+prices_st = st.integers(min_value=0, max_value=10**9)
 positive_prices_st = st.integers(min_value=1, max_value=200_000_000)
 
 
@@ -54,6 +62,7 @@ def test_cost_identity_is_exact(tokens: int, price: int) -> None:
 
     assert Fraction(actual) == expected_pico
     assert expected_pico.denominator == 1, "the identity must land on a whole pico_usd"
+    assert abs(actual) <= BIGINT_MAX, "the ledger column is BIGINT; the test domain must fit"
 
 
 @given(tokens=tokens_st, price=prices_st)
@@ -61,6 +70,26 @@ def test_cost_is_an_int_and_never_a_float(tokens: int, price: int) -> None:
     """`bool` is an `int` subclass and floats compare equal to ints. Check the type."""
     result = cost_pico_usd(tokens, MicroUsdPerMillionTokens(price))
     assert type(result) is int
+
+
+def test_float_arithmetic_would_silently_lose_pico_usd() -> None:
+    """Why `cost_pico_usd` multiplies ints: spelled out, not assumed.
+
+    Above 2**53 a float64 cannot represent an odd integer at all, so it rounds to an even
+    neighbour. Both factors below are odd, so their product is odd, so float loses it.
+
+    The first assertion documents the hazard. The second says we are not subject to it.
+    Without the first, a reader has to take the docstring's word for it.
+    """
+    tokens = 1_000_000_007
+    price = MicroUsdPerMillionTokens(999_999_937)
+    exact = tokens * price
+
+    assert exact % 2 == 1, "the demonstration needs an odd product"
+    assert exact > 2**53, "below 2**53 float64 would have been exact and proved nothing"
+    assert int(float(tokens) * float(price)) != exact, "float64 was expected to lose this"
+
+    assert cost_pico_usd(tokens, price) == exact
 
 
 def test_a_cheap_short_request_is_not_free() -> None:
