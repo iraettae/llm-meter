@@ -1,0 +1,56 @@
+# A dirty commit must be physically impossible, not merely discouraged.
+#
+# ruff and mypy run as `local` hooks through `uv run`, not from pre-commit's own mirrors.
+# That way the linter that guards the commit is byte-for-byte the one pinned in uv.lock,
+# instead of a second, independently drifting copy of ruff living in a pre-commit venv.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --force-exclude --fix
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
+      - id: mypy
+        name: mypy --strict
+        entry: uv run mypy src tests scripts
+        language: system
+        types: [python]
+        pass_filenames: false
+        require_serial: true
+
+      - id: no-em-dash
+        name: no em/en dashes in Russian docs
+        entry: python3 scripts/check_dashes.py
+        language: system
+        files: '^(docs/.*\.md|WORKLOG\.md)$'
+
+      - id: uv-lock-is-current
+        name: uv.lock matches pyproject.toml
+        entry: uv lock --check
+        language: system
+        files: '^(pyproject\.toml|uv\.lock)$'
+        pass_filenames: false

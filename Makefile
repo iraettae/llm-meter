@@ -1,0 +1,49 @@
+.DEFAULT_GOAL := help
+.PHONY: help sync lock lint fmt typecheck test test-unit test-integration check secrets hooks clean
+
+UV ?= uv
+GITLEAKS_VERSION ?= v8.30.1
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+sync: ## Install the locked environment
+	$(UV) sync --frozen
+
+lock: ## Re-resolve dependencies into uv.lock
+	$(UV) lock
+
+lint: ## ruff check + format check + no em dashes in Russian docs
+	$(UV) run ruff check .
+	$(UV) run ruff format --check .
+	$(UV) run python scripts/check_dashes.py $$(git ls-files 'docs/*.md' 'WORKLOG.md')
+
+fmt: ## Reformat in place
+	$(UV) run ruff check --fix .
+	$(UV) run ruff format .
+
+typecheck: ## mypy --strict
+	$(UV) run mypy src tests scripts
+
+test-unit: ## Tests that need no container runtime
+	$(UV) run pytest -m "not integration"
+
+test-integration: ## Tests against a real Postgres and Redis (needs a container runtime)
+	$(UV) run pytest -m integration
+
+test: ## Everything
+	$(UV) run pytest
+
+check: lint typecheck test ## What CI runs
+
+secrets: ## gitleaks over the ENTIRE history, not just HEAD (needs a container runtime)
+	docker run --rm -v "$(PWD):/repo" --entrypoint sh \
+		ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION) \
+		-c 'git config --global --add safe.directory /repo && gitleaks git /repo --redact --verbose'
+
+hooks: ## Install the pre-commit hooks
+	$(UV) run pre-commit install --install-hooks
+
+clean: ## Drop caches
+	rm -rf .pytest_cache .mypy_cache .ruff_cache .hypothesis

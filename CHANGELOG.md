@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ADR 0003: budget enforcement degrades to PostgreSQL when Redis is unavailable.
 - ADR 0004: money is `pico_usd` as `BIGINT`; cost is an exact product of two integers.
 - ADR 0005: staying on the frozen `httpx`, with the migration trigger written down.
+- `llm_meter.money`: `pico_usd` arithmetic, exact by construction. The identity
+  `cost_pico_usd = price_per_1m_micro_usd * tokens` is proved against `Fraction`, and both
+  a float implementation and a `micro_usd` one make the test fail.
+- Quality gates: `pre-commit` (ruff, mypy, `uv lock --check`, and a hook that refuses em
+  dashes in the Russian docs), GitHub Actions running lint, typecheck, unit tests, and
+  `gitleaks` over the entire commit history rather than over `HEAD`.
+- `Makefile`, `.python-version`.
 
 ### Changed from the original plan
 

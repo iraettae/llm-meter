@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned to the version that produced uv.lock, not to "latest". A resolver that
+  # drifts between the laptop and CI produces the exact class of bug this project
+  # is about: a difference nobody can see until money is involved.
+  UV_VERSION: "0.11.23"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # --frozen refuses to silently re-resolve. If uv.lock does not match
+      # pyproject.toml, that is a failure, not something to paper over.
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: No em dashes in the Russian docs
+        run: uv run python scripts/check_dashes.py $(git ls-files 'docs/*.md' 'WORKLOG.md')
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: uv sync --frozen
+      - run: uv run mypy src tests scripts
+
+  test-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: uv sync --frozen
+      # Everything that needs a container runtime is marked `integration` and runs
+      # in its own job, added when the first such test exists.
+      - run: uv run pytest -m "not integration"
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # gitleaks scans git history, so a shallow clone would scan almost nothing.
+          fetch-depth: 0
+      - name: Install gitleaks (pinned binary, not an action)
+        run: |
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION#v}_linux_x64.tar.gz" \
+            | tar -xz gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+        env:
+          GITLEAKS_VERSION: v8.30.1
+      # `gitleaks git` walks the commit history. Running it against HEAD only would miss
+      # exactly the secret that matters: the one committed and then deleted.
+      - name: Scan the entire history
+        run: gitleaks git . --redact --verbose
