@@ -1,109 +1,88 @@
-# WORKLOG
+# Worklog
 
-Учёт часов по этапам. Оценки взяты из технического задания, факт фиксируется по ходу работы.
+Hours against the plan, recorded as the work happens. The point of the file is the last
+column: how far the estimate was from reality, published rather than hidden.
 
-## Как считаются часы
+These hours cover design, tests and review, not just typing, so they are not comparable to a
+raw "I did this in N hours".
 
-Проект написан в паре: человек принимает решения, агент пишет код (см. строку про
-AI-assisted development в README). Поэтому "час" здесь это час работы пары, а не час
-одиночного разработчика. Сравнивать эти числа с чужими "я сделал это за 130 часов"
-некорректно, и делать этого не нужно.
+## Summary
 
-Что колонка "расхождение" действительно измеряет: качество исходного планирования.
-Оценка в 130 часов появилась после того, как первая оценка в 51 час была признана
-враньём. Насколько врала вторая, видно из таблицы ниже.
+| Phase | Scope | Estimate, h | Actual, h |
+|---|---|---:|---:|
+| 0 | Version audit, repository skeleton | 0 | 1.5 |
+| 1 | v0.1.0: skeleton and money | 40 | ~6.4 so far |
+| 2 | v0.2.0: SSE streaming with cancellation | 26 | |
+| 3 | v0.3.0: worker, outbox, reconciler, breaker | 22 | |
+| 4 | v0.4.0: observability | 26 | |
+| 5 | v0.4.1: load and documentation | 16 | |
+| | **Total** | **130** | |
 
-Итоговое расхождение публикуется здесь, а не прячется.
+## Log
 
-## Сводка
+### Phase 0. Audit and skeleton (2026-07-08)
 
-| Этап | Что | Оценка, ч | Факт, ч | Расхождение |
-|---|---|---:|---:|---|
-| 0 | Разведка фактов, каркас репозитория | 0 | 1.5 | +1.5: этапа не было в плане |
-| 1 | v0.1.0: скелет и деньги | 40 | | |
-| 2 | v0.2.0: SSE-стриминг с отменой | 26 | | |
-| 3 | v0.3.0: воркер, outbox, реконсилятор, breaker | 22 | | |
-| 4 | v0.4.0: наблюдаемость | 26 | | |
-| 5 | v0.4.1: нагрузка и документация | 16 | | |
-| | **Итого** | **130** | | |
+Not in the original estimate. It was needed because the plan was drafted months before the
+build started, and half of it rested on library facts that had since moved: whether arq is
+maintained, what LiteLLM does out of the box, httpx cancellation semantics, current model
+prices. Writing code against those from memory is how a plausible-but-wrong bug gets in.
 
-Контрольная точка из технического задания: если к моменту готовности v0.1.0 факт
-превысил 60 часов, план пересматривается, решение принимает Дамир.
+Done:
 
-## Журнал
+- Version and behaviour audit from primary sources: dependency versions, arq's maintenance
+  status, prior art, cancellation semantics in httpx and anyio, prices and tokenizers.
+  Findings verified against the PyPI JSON API and the real `uv` resolver, not taken on
+  trust. Written up in `docs/dependency-audit.md`, every claim with its reproducing command.
+- Skeleton: `git init`, MIT, `.gitignore`, `.dockerignore`, CHANGELOG.
+- `pyproject.toml`, `uv.lock` (70 packages), `.env.example`, README skeleton.
+- ADR 0001-0005.
 
-### Этап 0. Разведка и каркас (08.07.2026)
+Three departures from the original plan, each forced by a fact rather than taste:
 
-Не заложен в оценку брифа. Понадобился по одной причине: знаниевый cutoff агента
-январь 2026, а на дворе июль. Половина технического задания опирается на факты,
-которые могли протухнуть (жив ли arq, что умеет LiteLLM, семантика отмены в httpx,
-цены моделей). Писать код на памяти означало бы получить правдоподобную ошибку,
-ровно ту, от которой бриф предостерегает в этапе 2.
+1. ARQ dropped. It is in maintenance-only mode and pins `redis-py < 6`, which makes it
+   incompatible with this project's own `testcontainers[redis]`; without exact pins the
+   resolver silently downgrades `testcontainers` instead of failing. In its place: the
+   outbox is already a queue, drained with `SKIP LOCKED` plus an advisory lock. The
+   "ARQ vs Celery" question turned out to be a straw man anyway: Celery has no native
+   asyncio worker.
+2. `micro_usd` replaced by `pico_usd`. One micro_usd buys 357 cached DeepSeek tokens, so
+   rounding per ledger row made short cheap requests free. In pico the cost is an exact
+   product of two integers.
+3. Python 3.12 replaced by 3.14 (3.12 no longer gets bugfixes). The whole stack was
+   smoke-tested on 3.14.6 first.
 
-Сделано:
+Decisions recorded this phase (rationale in the ADRs): budget fails open and degrades to
+PostgreSQL when Redis is down (ADR 0003); no queue framework (ADR 0001); money is pico_usd
+(ADR 0004); the HTTP client stays on httpx (ADR 0005).
 
-- Разведка по первоисточникам: версии зависимостей, живучесть arq, prior art,
-  семантика отмены в httpx и anyio, цены и токенайзеры.
-- Проверка находок не пересказом, а PyPI JSON API и настоящим резолвером `uv`.
-- Каркас: `git init`, MIT, `.gitignore`, `.dockerignore`, CHANGELOG, этот файл.
-- `pyproject.toml`, `uv.lock` (70 пакетов), `.env.example`, скелет README.
-- ADR 0001, 0002, 0003, 0004, 0005. Из них 0001, 0004, 0005 отклоняют бриф.
-- `docs/dependency-audit.md`: каждое утверждение с воспроизводящей его командой.
+Blocked: the dev machine had no container runtime and little free disk, so `docker compose`
+and testcontainers could not run locally yet. Everything that does not need a daemon was
+built first; the container-dependent tests are written and marked `integration`.
 
-Три отклонения от технического задания. Ни одно не по вкусу, все три по факту:
+### Phase 1. v0.1.0 (in progress)
 
-1. ARQ выкинут. Он в maintenance-only и пинит `redis-py < 6`, что делает его несовместимым
-   с `testcontainers[redis]`, то есть с тестовой инфраструктурой этого же проекта. Без пинов
-   резолвер не падает, а молча откатывает `testcontainers`. Вместо ARQ: outbox уже является
-   очередью, `SKIP LOCKED` плюс advisory lock. Заодно выяснилось, что вопрос "ARQ или Celery"
-   был соломенным чучелом: у Celery нет нативного asyncio-воркера.
-2. `micro_usd` заменён на `pico_usd`. Один micro_usd покупает 357 кэшированных токенов
-   DeepSeek, поэтому округление на каждой строке делало короткие дешёвые запросы бесплатными.
-   В pico стоимость это точное произведение двух целых чисел.
-3. Python 3.12 заменён на 3.14 (у 3.12 багфиксы кончились). Весь стек проверен смоук-тестом.
+| Task | Actual, h | Notes |
+|---|---:|---|
+| pyproject, uv.lock, config | 0.5 | |
+| pico_usd arithmetic + property tests | 1.0 | the proof test failed first and was fixed honestly, not amended away |
+| price catalog (context_tier, unknown -> 400) | 0.5 | |
+| token estimator (tiktoken + heuristic fallback) | 0.5 | |
+| config + auth (argon2, key prefix) | 0.7 | token_urlsafe -> token_hex after a property test found a separator collision |
+| pre-commit, CI, Makefile | 0.5 | the hook rejected its own first commit (RUF001) |
+| fake-upstream with failure injection | 0.7 | 13 tests via ASGITransport |
+| Alembic, initial migration | 1.0 | verified offline through `--sql` rendering, 15 tests |
+| Lua budget (reserve/settle) and rate limit | 1.0 | 12 integration tests written, waiting on a runtime |
+| docker compose (api, postgres, redis, fake-upstream) | | blocked: no runtime |
+| healthz / readyz, graceful shutdown | | |
+| non-stream proxy, phased timeouts | | |
+| ledger hold/commit/refund (repository over the schema) | | |
+| budget degradation to Postgres (ADR 0003) | | |
+| prometheus, structlog | | |
+| testcontainers integration run | | blocked: no runtime |
+| README, CHANGELOG, tag | | |
+| **Phase 1 total** | **~6.4** | estimate 40 |
 
-Решения Дамира:
-
-- Репозиторий `~/dev/llm-meter`. Создание GitHub-репозитория и первый push делает Дамир.
-- Бюджет при недоступном Redis: fail-open с деградацией в PostgreSQL (ADR 0003).
-- Режим работы: автономно внутри этапа 1, остановка на чек-пойнте перед тегом.
-- Очередь: без фреймворка (ADR 0001). Деньги: pico_usd (ADR 0004). Клиент: httpx (ADR 0005).
-
-Открыто и блокирует:
-
-- На машине разработчика нет ни контейнерного рантайма, ни brew, и свободно 8.3 ГБ (96% диска
-  занято). Без демона не работают ни `docker compose`, ни testcontainers, то есть половина
-  этапа 1. Дамир освобождает диск, после чего выбираем рантайм.
-
-Про учёт часов этого этапа. 1.5 часа это календарное время работы пары. Само появление этапа 0
-и есть главный результат измерения: план на 130 часов не предусматривал, что за полгода между
-написанием брифа и началом стройки протухнут три опоры стека. Расхождение +1.5 часа тут дешевле,
-чем сорок часов кода поверх мёртвой зависимости.
-
-### Этап 1. v0.1.0 (в работе)
-
-| Задача | Оценка, ч | Факт, ч | Статус |
-|---|---:|---:|---|
-| pyproject, uv.lock, конфиг | | 0.5 | сделано (в рамках этапа 0) |
-| денежная арифметика pico_usd + property-тесты | | 1.0 | сделано; тест-доказательство падало и починено честно |
-| прайс-книга (context_tier, unknown -> 400) | | 0.5 | сделано |
-| счётчик токенов (tiktoken + heuristic) | | 0.5 | сделано |
-| config + auth (argon2, префикс) | | 0.7 | сделано; token_urlsafe -> token_hex после property-теста |
-| pre-commit, CI, Makefile | | 0.5 | сделано; хук отклонил собственный коммит (RUF001) |
-| fake-upstream с инъекцией отказов | | 0.7 | сделано, 13 тестов через ASGITransport |
-| Alembic, первая миграция | | 1.0 | сделано; офлайн-проверка через --sql, 15 тестов |
-| Lua: бюджет (reserve/settle) и rate limit | | 1.0 | сделано; 12 интеграционных тестов ждут рантайма |
-| docker compose (api, postgres, redis, fake-upstream) | | | БЛОКИРОВАНО: нет рантайма |
-| healthz / readyz, graceful shutdown | | | |
-| non-stream прокси, фазовые таймауты | | | |
-| ledger hold/commit/refund (репозиторий поверх схемы) | | | |
-| деградация бюджета в Postgres (ADR 0003) | | | |
-| prometheus, structlog | | | |
-| тесты на testcontainers | | | БЛОКИРОВАНО: нет рантайма |
-| README, CHANGELOG, PR, тег | | | |
-| **Итого этап 1** | **40** | **~6.4** | |
-
-Примечание к статусам. "Сделано" здесь означает: код, тесты, mypy --strict, коммит через
-pre-commit. Для Redis-слоя семантика Lua доказуема только на живом сервере, поэтому его
-поведенческие тесты написаны заранее и помечены integration: они запустятся первым же
-`make test-integration` после установки рантайма. Это осознанный порядок, а не пропуск.
+"Done" means: code, tests, `mypy --strict`, committed through pre-commit. Lua semantics can
+only be proved against a live server, so the Redis layer's behavioural tests are written
+ahead of time and marked `integration`; they run on the first `make test-integration` once a
+runtime exists. That ordering is deliberate, not a gap.

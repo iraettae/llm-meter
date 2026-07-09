@@ -25,7 +25,7 @@ LIMIT = 1_000_000  # pico_usd; tiny on purpose so the numbers stay readable
 def redis_url() -> Iterator[str]:
     from testcontainers.redis import RedisContainer
 
-    # --save '' --appendonly no: the brief's "Redis restarted without persistence" scenario
+    # --save '' --appendonly no: the "Redis restarted without persistence" scenario
     # requires persistence OFF, and the official image has RDB snapshots ON by default.
     with RedisContainer("redis:8.8.0-alpine") as container:
         yield f"redis://{container.get_container_host_ip()}:{container.get_exposed_port(6379)}/0"

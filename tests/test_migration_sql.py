@@ -39,12 +39,12 @@ def upgrade_sql() -> str:
 @pytest.mark.parametrize(
     ("guarantee", "ddl"),
     [
-        # ADR 0004 / brief: the idempotency backstop is a PARTIAL unique index. A plain
-        # UNIQUE over the nullable column would be wrong in a documented way.
+        # ADR 0004: the idempotency backstop is a PARTIAL unique index. A plain UNIQUE over
+        # the nullable column would be wrong in a documented way.
         ("idempotency partial unique index", "WHERE idempotency_key IS NOT NULL"),
         # ...and it is per-tenant, because idempotency keys are client-generated.
         ("idempotency key is per tenant", "ON request_log (tenant_id, idempotency_key)"),
-        # The brief demands the reasoning live IN the migration, not only in a doc.
+        # The reasoning lives IN the migration, not only in a doc.
         ("comment on the index", "COMMENT ON INDEX uq_request_log_tenant_idempotency_key"),
         # ADR 0004: Redis Lua compares doubles; budgets above 2**53 would compare wrong.
         ("budget capped at 2**53", "budget_limit_pico_usd <= 9007199254740992"),
