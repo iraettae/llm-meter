@@ -38,6 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fake_upstream`: an OpenAI-compatible provider that fails on command (429, 503, slow
   generation, omitted/garbage usage, mid-stream cut, dropped final usage), all via request
   headers, so provider failures reproduce offline with no real API spend.
+- `llm_meter.db`: the schema. Ledger sign CHECKs, `UNIQUE(request_id, kind)`, ENABLE
+  ALWAYS append-only triggers, the partial unique idempotency index with its reasoning as
+  a `COMMENT ON INDEX`, budget CHECK-capped at 2**53, the outbox with retry columns. The
+  migration is handwritten (autogenerate cannot see partial indexes) and verified offline
+  through `--sql` rendering, downgrade included.
+- `llm_meter.redisops`: `reserve.lua` (atomic check-and-reserve), `settle.lua` (idempotent
+  by shape: the reservation marker guards replays, no naked DECRBY), `rate_limit.lua`
+  (RPS + tokens-per-minute in one all-or-nothing call, sliding window counter, time from
+  Redis so instances share the boundary). Hash-tagged keys; behavioural matrix written and
+  marked `integration`.
 
 ### Changed from the original plan
 

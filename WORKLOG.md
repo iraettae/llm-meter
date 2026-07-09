@@ -85,16 +85,25 @@ AI-assisted development в README). Поэтому "час" здесь это ч
 | Задача | Оценка, ч | Факт, ч | Статус |
 |---|---:|---:|---|
 | pyproject, uv.lock, конфиг | | 0.5 | сделано (в рамках этапа 0) |
+| денежная арифметика pico_usd + property-тесты | | 1.0 | сделано; тест-доказательство падало и починено честно |
+| прайс-книга (context_tier, unknown -> 400) | | 0.5 | сделано |
+| счётчик токенов (tiktoken + heuristic) | | 0.5 | сделано |
+| config + auth (argon2, префикс) | | 0.7 | сделано; token_urlsafe -> token_hex после property-теста |
+| pre-commit, CI, Makefile | | 0.5 | сделано; хук отклонил собственный коммит (RUF001) |
+| fake-upstream с инъекцией отказов | | 0.7 | сделано, 13 тестов через ASGITransport |
+| Alembic, первая миграция | | 1.0 | сделано; офлайн-проверка через --sql, 15 тестов |
+| Lua: бюджет (reserve/settle) и rate limit | | 1.0 | сделано; 12 интеграционных тестов ждут рантайма |
 | docker compose (api, postgres, redis, fake-upstream) | | | БЛОКИРОВАНО: нет рантайма |
-| Alembic, первая миграция | | | |
 | healthz / readyz, graceful shutdown | | | |
-| fake-upstream с инъекцией отказов | | | |
-| auth: argon2, префикс ключа, скоупы | | | |
 | non-stream прокси, фазовые таймауты | | | |
-| ledger hold/commit/refund | | | |
-| Lua: бюджет и rate limit | | | |
+| ledger hold/commit/refund (репозиторий поверх схемы) | | | |
 | деградация бюджета в Postgres (ADR 0003) | | | |
 | prometheus, structlog | | | |
 | тесты на testcontainers | | | БЛОКИРОВАНО: нет рантайма |
 | README, CHANGELOG, PR, тег | | | |
-| **Итого этап 1** | **40** | | |
+| **Итого этап 1** | **40** | **~6.4** | |
+
+Примечание к статусам. "Сделано" здесь означает: код, тесты, mypy --strict, коммит через
+pre-commit. Для Redis-слоя семантика Lua доказуема только на живом сервере, поэтому его
+поведенческие тесты написаны заранее и помечены integration: они запустятся первым же
+`make test-integration` после установки рантайма. Это осознанный порядок, а не пропуск.
