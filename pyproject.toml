@@ -144,3 +144,10 @@ markers = [
 # Keep the resolver honest: no silent downgrades of testcontainers to satisfy a
 # stale transitive pin. See docs/dependency-audit.md for the arq case.
 required-version = ">=0.11"
+
+[tool.alembic]
+# The whole alembic config lives here: no alembic.ini, per the single-config rule.
+# The database URL is NOT here either; migrations/env.py reads it from Settings
+# (LLM_METER_DATABASE_URL), so there is exactly one place a connection string lives.
+script_location = "%(here)s/migrations"
+prepend_sys_path = ["."]
