@@ -25,6 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dashes in the Russian docs), GitHub Actions running lint, typecheck, unit tests, and
   `gitleaks` over the entire commit history rather than over `HEAD`.
 - `Makefile`, `.python-version`.
+- `llm_meter.pricing`: the price book as data, with a `context_tier` column so gpt-5.5's
+  long-context rate is a first-class price, not a lost 2x. Unknown models raise rather than
+  guess. The catalog cannot hold a fractional price by construction.
+- `llm_meter.tokens`: a pre-flight prompt estimator that catches tiktoken's `KeyError` on
+  current flagships, falls back honestly, and marks the estimate `heuristic` rather than
+  passing a guess off as exact. Never written to the ledger.
+- `llm_meter.config`: one validated, frozen `Settings` from `LLM_METER_*`, `extra='forbid'`,
+  secret upstream key.
+- `llm_meter.auth`: API keys as `lm_<prefix>_<secret>`, prefix-indexed lookup plus argon2
+  verification; a property test guards the token_hex separator choice.
+- `fake_upstream`: an OpenAI-compatible provider that fails on command (429, 503, slow
+  generation, omitted/garbage usage, mid-stream cut, dropped final usage), all via request
+  headers, so provider failures reproduce offline with no real API spend.
 
 ### Changed from the original plan
 
