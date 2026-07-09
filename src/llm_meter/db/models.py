@@ -213,6 +213,10 @@ class RequestLog(Base):
     reported_prompt_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
     reported_completion_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
     reported_cached_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
+    #: The stored provider response, replayed verbatim to an idempotent retry of a
+    #: completed request (the 4+1 idempotency table). Present only once completed_at is set.
+    response_status: Mapped[int | None] = mapped_column(Integer, default=None)
+    response_body: Mapped[dict[str, object] | None] = mapped_column(JSONB, default=None)
     created_at: Mapped[datetime.datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=text("now()")
     )

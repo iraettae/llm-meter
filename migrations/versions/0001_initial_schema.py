@@ -204,6 +204,8 @@ def upgrade() -> None:
         sa.Column("reported_prompt_tokens", sa.Integer(), nullable=True),
         sa.Column("reported_completion_tokens", sa.Integer(), nullable=True),
         sa.Column("reported_cached_tokens", sa.Integer(), nullable=True),
+        sa.Column("response_status", sa.Integer(), nullable=True),
+        sa.Column("response_body", JSONB(), nullable=True),
         sa.Column(
             "created_at",
             sa.TIMESTAMP(timezone=True),
