@@ -72,15 +72,17 @@ built first; the container-dependent tests are written and marked `integration`.
 | fake-upstream with failure injection | 0.7 | 13 tests via ASGITransport |
 | Alembic, initial migration | 1.0 | verified offline through `--sql` rendering, 15 tests |
 | Lua budget (reserve/settle) and rate limit | 1.0 | 12 integration tests written, waiting on a runtime |
+| non-stream request pipeline (order as the product) | 1.1 | 402-before-provider proved offline with spies |
 | docker compose (api, postgres, redis, fake-upstream) | | blocked: no runtime |
 | healthz / readyz, graceful shutdown | | |
-| non-stream proxy, phased timeouts | | |
-| ledger hold/commit/refund (repository over the schema) | | |
+| httpx upstream client, phased timeouts | | |
+| ledger repository (Postgres adapter over the pipeline's port) | | |
 | budget degradation to Postgres (ADR 0003) | | |
 | prometheus, structlog | | |
+| FastAPI app wiring, idempotency layer | | |
 | testcontainers integration run | | blocked: no runtime |
 | README, CHANGELOG, tag | | |
-| **Phase 1 total** | **~6.4** | estimate 40 |
+| **Phase 1 total** | **~7.5** | estimate 40 |
 
 "Done" means: code, tests, `mypy --strict`, committed through pre-commit. Lua semantics can
 only be proved against a live server, so the Redis layer's behavioural tests are written

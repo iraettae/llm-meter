@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (RPS + tokens-per-minute in one all-or-nothing call, sliding window counter, time from
   Redis so instances share the boundary). Hash-tagged keys; behavioural matrix written and
   marked `integration`.
+- `request_log` stores the provider response (`response_status`, `response_body`) so an
+  idempotent retry of a completed request replays the stored result instead of re-charging.
+- `llm_meter.gateway`: the non-stream request pipeline. Its product is the ORDER of
+  scope -> priced-model -> max_tokens -> estimate -> rate limit -> reserve (402) -> hold ->
+  call -> finalize -> settle. It depends on Protocol ports, so the guarantees are proved
+  offline with spies: 402 before the provider, 400 before reserving, refund on failure,
+  Postgres finalize before Redis settle.
 
 ### Changed from the original plan
 
