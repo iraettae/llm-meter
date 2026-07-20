@@ -73,16 +73,17 @@ built first; the container-dependent tests are written and marked `integration`.
 | Alembic, initial migration | 1.0 | verified offline through `--sql` rendering, 15 tests |
 | Lua budget (reserve/settle) and rate limit | 1.0 | 12 integration tests written, waiting on a runtime |
 | non-stream request pipeline (order as the product) | 1.1 | 402-before-provider proved offline with spies |
-| docker compose (api, postgres, redis, fake-upstream) | | blocked: no runtime |
-| healthz / readyz, graceful shutdown | | |
-| httpx upstream client, phased timeouts | | |
-| ledger repository (Postgres adapter over the pipeline's port) | | |
-| budget degradation to Postgres (ADR 0003) | | |
-| prometheus, structlog | | |
-| FastAPI app wiring, idempotency layer | | |
+| httpx upstream client, phased timeouts | 0.7 | tested offline against fake-upstream via ASGITransport |
+| prometheus metrics + structlog | 0.6 | no tenant label, two counters not a ratio |
+| ledger repository + integration harness | 1.0 | 8 integration tests (append-only, atomic finalize) |
+| auth resolver (prefix -> tenant, uniform 401) | 0.5 | offline against a fake key store |
+| HTTP surface (routes, error mapping, health, metrics) | 1.0 | 10 offline tests through ASGITransport |
+| docker compose, Dockerfile, app-role init | 0.6 | correct from the audit; runs when a runtime exists |
+| app wiring (pools, Postgres key lookup, entrypoint) | | pending: build with the runtime up so it is verified |
+| budget degradation to Postgres (ADR 0003) | | pending: needs the runtime |
 | testcontainers integration run | | blocked: no runtime |
-| README, CHANGELOG, tag | | |
-| **Phase 1 total** | **~7.5** | estimate 40 |
+| README quick start, key-creation CLI, tag | | |
+| **Phase 1 total** | **~11.5** | estimate 40 |
 
 "Done" means: code, tests, `mypy --strict`, committed through pre-commit. Lua semantics can
 only be proved against a live server, so the Redis layer's behavioural tests are written

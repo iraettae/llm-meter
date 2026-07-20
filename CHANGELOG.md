@@ -55,6 +55,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call -> finalize -> settle. It depends on Protocol ports, so the guarantees are proved
   offline with spies: 402 before the provider, 400 before reserving, refund on failure,
   Postgres finalize before Redis settle.
+- `HttpxUpstream`: the provider client with phased timeouts; every failure becomes a returned
+  result, mistyped usage is rejected. Tested offline against fake-upstream via ASGITransport.
+- `llm_meter.observability`: prometheus metrics (no tenant label, two counters not a ratio,
+  unit in the name) and structlog JSON logging.
+- `PostgresLedger` and the integration harness (`tests/conftest.py`): the append-only ledger
+  over a real, migrated Postgres. write_hold, atomic finalize (refund + commit + outbox),
+  the per-tenant SUM. Eight integration tests, isolation by fresh-UUID tenants.
+- `Authenticator`: presented key -> tenant, with a uniform 401 for every auth failure.
+- `llm_meter.app`: the HTTP surface. POST /v1/chat/completions, /healthz, /readyz (hard
+  Postgres, soft Redis, X-Gateway-Degraded), /metrics, one GatewayError -> HTTP mapping.
+  stream:true is a clear 400 for now. Ten offline tests through ASGITransport.
+- Docker: multi-stage non-root Dockerfile, `docker compose` for the four services with the
+  Postgres-18 volume path and Redis no-persistence flags from the audit, app-role init SQL.
 
 ### Changed from the original plan
 
