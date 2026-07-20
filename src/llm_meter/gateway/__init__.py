@@ -21,6 +21,7 @@ from llm_meter.gateway.ports import (
     UpstreamPort,
     UpstreamResult,
 )
+from llm_meter.gateway.upstream import HttpxUpstream, build_upstream_client
 
 __all__ = [
     "BudgetExceededError",
@@ -29,6 +30,7 @@ __all__ = [
     "CompletionRequest",
     "GatewayError",
     "GatewayPipeline",
+    "HttpxUpstream",
     "LedgerPort",
     "MaxTokensTooLargeError",
     "MissingScopeError",
@@ -38,4 +40,5 @@ __all__ = [
     "TenantContext",
     "UpstreamPort",
     "UpstreamResult",
+    "build_upstream_client",
 ]
