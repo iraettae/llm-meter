@@ -1,0 +1,79 @@
+# One `docker compose up` brings up the whole thing: the gateway, its two storages, and a
+# fake provider that fails on command. Each service is defended by one sentence below; a
+# container that cannot be is removed.
+
+services:
+  # Source of truth: the append-only ledger, the idempotency index, the outbox.
+  postgres:
+    image: postgres:18.4-alpine
+    environment:
+      POSTGRES_USER: llm_meter
+      POSTGRES_PASSWORD: llm_meter
+      POSTGRES_DB: llm_meter
+    # The image's VOLUME moved to /var/lib/postgresql (not /data) in Postgres 18; mounting the
+    # old path would give an empty database on every restart.
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llm_meter -d llm_meter"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Fast counter that is allowed to be wrong within a measured bound: budget, rate windows,
+  # circuit state. Persistence OFF on purpose, so the "Redis restarted without state" scenario
+  # is the default and reproducible; the reconciler is what makes that safe.
+  redis:
+    image: redis:8.8.0-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # A fake OpenAI-compatible provider that fails on command, so chaos and load are
+  # reproducible with no real API spend.
+  fake-upstream:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "fake_upstream.app:app", "--host", "0.0.0.0", "--port", "9000"]
+    ports:
+      - "9000:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:9000/health')\""]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # The gateway. Runs the migration on start, then serves. The entrypoint wiring is the next
+  # build step; this service definition is the shape it plugs into.
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn llm_meter.app.wiring:app --host 0.0.0.0 --port 8000"
+    environment:
+      LLM_METER_DATABASE_URL: postgresql+asyncpg://llm_meter:llm_meter@postgres:5432/llm_meter
+      LLM_METER_REDIS_URL: redis://redis:6379/0
+      LLM_METER_UPSTREAM_BASE_URL: http://fake-upstream:9000/v1
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      fake-upstream:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
