@@ -16,6 +16,7 @@ __all__ = [
     "MissingScopeError",
     "ModelNotPricedError",
     "RateLimitError",
+    "UnauthorizedError",
 ]
 
 
@@ -31,6 +32,17 @@ class GatewayError(Exception):
 
     def as_body(self) -> dict[str, object]:
         return {"error": {"message": self.message, "code": self.error_code}}
+
+
+class UnauthorizedError(GatewayError):
+    """No valid API key. Deliberately one error for every failure of authentication:
+    missing key, malformed key, unknown prefix, wrong secret, or a revoked key all return the
+    same 401 with the same body, so a caller cannot use the response to learn which prefixes
+    or keys exist.
+    """
+
+    status_code = 401
+    error_code = "unauthorized"
 
 
 class MissingScopeError(GatewayError):

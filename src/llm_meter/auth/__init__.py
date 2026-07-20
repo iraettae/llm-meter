@@ -9,8 +9,18 @@ from llm_meter.auth.keys import (
     secure_equals,
     verify_api_key,
 )
+from llm_meter.auth.resolver import (
+    ApiKeyLookup,
+    ApiKeyRecord,
+    Authenticated,
+    Authenticator,
+)
 
 __all__ = [
+    "ApiKeyLookup",
+    "ApiKeyRecord",
+    "Authenticated",
+    "Authenticator",
     "MalformedKeyError",
     "NewApiKey",
     "PasswordHasher",
