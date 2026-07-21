@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from llm_meter.app.http import ReadinessResult, create_app
 from llm_meter.auth import Authenticator
 from llm_meter.auth.postgres_lookup import PostgresApiKeyLookup
+from llm_meter.budget import DegradingBudgetGate
 from llm_meter.config import get_settings
 from llm_meter.gateway import GatewayPipeline, HttpxUpstream, build_upstream_client
 from llm_meter.ledger import PostgresLedger
@@ -44,11 +45,18 @@ _http = build_upstream_client(_settings)
 
 _metrics = Metrics(REGISTRY)
 
+_budget = DegradingBudgetGate(
+    redis_gate=BudgetGate(_redis),
+    sessionmaker=_sessionmaker,
+    metrics=_metrics,
+    max_concurrency=_settings.degraded_budget_max_concurrency,
+)
+
 _pipeline = GatewayPipeline(
     catalog=DEFAULT_CATALOG,
     estimator=TokenEstimator(TiktokenProvider()),
     rate_limiter=RateLimiter(_redis),
-    budget=BudgetGate(_redis),
+    budget=_budget,
     ledger=PostgresLedger(_sessionmaker),
     upstream=HttpxUpstream(_http),
     metrics=_metrics,
