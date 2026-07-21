@@ -53,9 +53,20 @@ jobs:
           curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv sync --frozen
-      # Everything that needs a container runtime is marked `integration` and runs
-      # in its own job, added when the first such test exists.
       - run: uv run pytest -m "not integration"
+
+  test-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: uv sync --frozen
+      # ubuntu-latest ships docker at /var/run/docker.sock, so testcontainers needs none of
+      # the macOS/Colima env vars from the Makefile: it spins up real Postgres and Redis.
+      - run: uv run pytest -m integration
 
   secrets:
     runs-on: ubuntu-latest
