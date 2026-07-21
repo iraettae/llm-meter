@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 _PG_IMAGE = "postgres:18.4-alpine"
+_REDIS_IMAGE = "redis:8.8.0-alpine"
 
 
 @pytest.fixture(scope="session")
@@ -30,6 +31,18 @@ def _postgres_url() -> Iterator[str]:
 
     with PostgresContainer(_PG_IMAGE, driver="asyncpg") as container:
         yield container.get_connection_url()
+
+
+@pytest.fixture(scope="session")
+def redis_url() -> Iterator[str]:
+    """A real Redis for the integration tests. Shared session-wide; each test flushes it, so
+    isolation is by an empty keyspace rather than a fresh container per test."""
+    from testcontainers.redis import RedisContainer
+
+    with RedisContainer(_REDIS_IMAGE) as container:
+        host = container.get_container_host_ip()
+        port = container.get_exposed_port(6379)
+        yield f"redis://{host}:{port}/0"
 
 
 @pytest.fixture(scope="session")

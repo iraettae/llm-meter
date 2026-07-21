@@ -1,0 +1,108 @@
+"""Production assembly: build the real pools and adapters, hand them to create_app.
+
+The pools (SQLAlchemy async engine, the Redis client, the httpx client) are constructed at
+import time, which is safe because none of them connects until first use: the engine and the
+Redis client are lazy, and httpx connects on the first request. The lifespan is therefore
+only responsible for an orderly shutdown, disposing each pool when the process stops.
+
+`app` at the bottom is what uvicorn serves (see the Dockerfile and compose).
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from argon2 import PasswordHasher
+from fastapi import FastAPI
+from prometheus_client import REGISTRY
+from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from llm_meter.app.http import ReadinessResult, create_app
+from llm_meter.auth import Authenticator
+from llm_meter.auth.postgres_lookup import PostgresApiKeyLookup
+from llm_meter.config import get_settings
+from llm_meter.gateway import GatewayPipeline, HttpxUpstream, build_upstream_client
+from llm_meter.ledger import PostgresLedger
+from llm_meter.observability import Metrics, configure_logging, get_logger
+from llm_meter.pricing import DEFAULT_CATALOG
+from llm_meter.redisops import BudgetGate, RateLimiter
+from llm_meter.tokens import TiktokenProvider, TokenEstimator
+
+__all__ = ["app"]
+
+_settings = get_settings()
+configure_logging(level=_settings.log_level, json_output=_settings.log_json)
+_log = get_logger("llm_meter")
+
+# pool_pre_ping so a connection killed by a Postgres restart is detected and replaced rather
+# than handed to a request as a dead socket.
+_engine = create_async_engine(_settings.database_url, pool_pre_ping=True)
+_sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
+_redis: Redis = Redis.from_url(_settings.redis_url)
+_http = build_upstream_client(_settings)
+
+_metrics = Metrics(REGISTRY)
+
+_pipeline = GatewayPipeline(
+    catalog=DEFAULT_CATALOG,
+    estimator=TokenEstimator(TiktokenProvider()),
+    rate_limiter=RateLimiter(_redis),
+    budget=BudgetGate(_redis),
+    ledger=PostgresLedger(_sessionmaker),
+    upstream=HttpxUpstream(_http),
+)
+_authenticator = Authenticator(hasher=PasswordHasher(), lookup=PostgresApiKeyLookup(_sessionmaker))
+
+
+async def _readiness() -> ReadinessResult:
+    """Postgres hard, Redis soft (ADR 0002).
+
+    A SELECT 1, not just acquiring a pooled connection: a live pool over a dead server is a
+    real and confusing state, and only a query catches it. Redis failing leaves the service
+    ready and flips the degraded gauge, so a Redis blip never drains the load balancer.
+    """
+    pg_ok = await _ping_postgres()
+    redis_ok = await _ping_redis()
+    _metrics.set_degraded(degraded=not redis_ok)
+    return ReadinessResult(ready=pg_ok, degraded=(pg_ok and not redis_ok))
+
+
+async def _ping_postgres() -> bool:
+    try:
+        async with _sessionmaker() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception as exc:  # readiness must classify any failure as not-ready
+        _log.warning("postgres_unreachable", error=str(exc))
+        return False
+    else:
+        return True
+
+
+async def _ping_redis() -> bool:
+    try:
+        await _redis.ping()
+    except Exception as exc:  # a soft dependency; any failure means degraded, not down
+        _log.warning("redis_unreachable", error=str(exc))
+        return False
+    else:
+        return True
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    _log.info("gateway_starting", upstream=_settings.upstream_base_url)
+    yield
+    await _http.aclose()
+    await _redis.aclose()
+    await _engine.dispose()
+    _log.info("gateway_stopped")
+
+
+app = create_app(
+    pipeline=_pipeline,
+    authenticator=_authenticator,
+    readiness=_readiness,
+    registry=REGISTRY,
+    lifespan=_lifespan,
+)

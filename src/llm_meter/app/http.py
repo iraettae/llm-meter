@@ -10,6 +10,7 @@ true` request gets a clear 400 pointing at the streaming release, not a half-wor
 """
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,14 +62,20 @@ class _ChatCompletionBody(BaseModel):
         return self.max_completion_tokens or self.max_tokens
 
 
+#: Optional startup/shutdown context. The production wiring passes one that disposes pools;
+#: the offline tests pass none and construct no pools at all.
+Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
+
+
 def create_app(
     *,
     pipeline: GatewayPipeline,
     authenticator: Authenticator,
     readiness: Readiness,
     registry: CollectorRegistry,
+    lifespan: Lifespan | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="llm-meter", docs_url=None, redoc_url=None)
+    app = FastAPI(title="llm-meter", docs_url=None, redoc_url=None, lifespan=lifespan)
 
     @app.exception_handler(GatewayError)
     async def _gateway_error(_request: Request, exc: GatewayError) -> JSONResponse:

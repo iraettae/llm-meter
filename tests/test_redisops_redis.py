@@ -8,7 +8,7 @@ runs the moment `make test-integration` has a daemon to talk to. The proof-shape
   test_deny_consumes_nothing               reddens if rate_limit.lua consumes on deny
 """
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 
 import pytest
 from redis.asyncio import Redis
@@ -20,15 +20,7 @@ pytestmark = pytest.mark.integration
 TENANT = "t-0001"
 LIMIT = 1_000_000  # pico_usd; tiny on purpose so the numbers stay readable
 
-
-@pytest.fixture(scope="module")
-def redis_url() -> Iterator[str]:
-    from testcontainers.redis import RedisContainer
-
-    # --save '' --appendonly no: the "Redis restarted without persistence" scenario
-    # requires persistence OFF, and the official image has RDB snapshots ON by default.
-    with RedisContainer("redis:8.8.0-alpine") as container:
-        yield f"redis://{container.get_container_host_ip()}:{container.get_exposed_port(6379)}/0"
+# redis_url comes from conftest (session-scoped, shared with the end-to-end tests).
 
 
 @pytest.fixture
