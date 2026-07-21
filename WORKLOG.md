@@ -84,9 +84,8 @@ built first; the container-dependent tests are written and marked `integration`.
 | admin CLI (create tenant + key) | 0.4 | |
 | container runtime setup (Colima) + all 20 integration tests green | 0.6 | Redis 8.8, Postgres 18.4 |
 | metrics recording, README quick start, gitleaks | 0.7 | metrics live in compose; no leaks over 30 commits |
-| budget degradation to Postgres (ADR 0003) | | remaining |
-| tag v0.1.0 (Damir's call) | | remaining: create the GitHub repo and push |
-| **Phase 1 total** | **~14.4** | estimate 40 |
+| budget degradation to Postgres (ADR 0003) | 1.1 | 3 integration tests, Redis pointed at a dead port; ADR corrected |
+| **Phase 1 total** | **~15.5** | estimate 40 |
 
 The container runtime that blocked half of this arrived: Colima on Apple Virtualization, no
 sudo, native arm64. All 20 integration tests pass on real Redis 8.8 and Postgres 18.4, and

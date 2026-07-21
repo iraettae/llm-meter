@@ -5,7 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-07-21
+
+The skeleton and the money path: a working gateway with an append-only ledger, two-phase
+charging, a 402 before the provider, Redis Lua budget and rate limiting, and a degraded path
+to Postgres when Redis is down. Non-stream chat completions only; streaming, the outbox
+worker, and full observability come in later tags.
 
 ### Added
 
@@ -75,10 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm_meter.cli`: `create-tenant` and `list-tenants`, so the gateway is usable from a fresh
   database.
 - Metrics recording wired through: request outcomes, cost (two counters), provider latency.
+- `DegradingBudgetGate` (ADR 0003): with Redis down, the budget is enforced against the ledger
+  in Postgres (`FOR UPDATE` on the tenant, `SUM` over the ledger), bounded by a semaphore;
+  settle and release become no-ops. So a Redis outage degrades rather than 500s. The ADR was
+  corrected to state the residual overshoot honestly.
 - Verified end to end: `docker compose up` brings the stack healthy, a real request through
   the gateway returns 200 and writes hold + refund + commit to the ledger, an exhausted
-  budget returns 402 with no ledger rows. All 20 integration tests pass on real Redis 8.8 and
-  Postgres 18.4. gitleaks is clean over the whole history.
+  budget returns 402 with no ledger rows. All integration tests pass on real Redis 8.8 and
+  Postgres 18.4, including the degraded path with Redis pointed at a dead port. gitleaks is
+  clean over the whole history.
 
 ### Changed from the original plan
 
