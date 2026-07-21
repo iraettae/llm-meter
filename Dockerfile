@@ -1,9 +1,12 @@
 # syntax=docker/dockerfile:1
 
 # Multi-stage: the builder resolves and installs the locked environment, the runtime image
-# carries only the venv and the source. uv is pinned to the version that produced uv.lock so
-# the image and the laptop resolve identically.
-FROM ghcr.io/astral-sh/uv:0.11.23-python3.14-bookworm-slim AS builder
+# carries only the venv and the source. The uv binary is copied from its standalone image at
+# the exact version that produced uv.lock, so the image and the laptop resolve identically;
+# astral does not publish a combined uv+python3.14 tag at a pinned uv version, and copying the
+# binary is their documented pattern anyway.
+FROM python:3.14-slim-bookworm AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.11.23 /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
