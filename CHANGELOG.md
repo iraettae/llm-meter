@@ -66,8 +66,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm_meter.app`: the HTTP surface. POST /v1/chat/completions, /healthz, /readyz (hard
   Postgres, soft Redis, X-Gateway-Degraded), /metrics, one GatewayError -> HTTP mapping.
   stream:true is a clear 400 for now. Ten offline tests through ASGITransport.
-- Docker: multi-stage non-root Dockerfile, `docker compose` for the four services with the
-  Postgres-18 volume path and Redis no-persistence flags from the audit, app-role init SQL.
+- Docker: multi-stage non-root Dockerfile (uv binary copied from its standalone image at the
+  locked version), `docker compose` for the four services with the Postgres-18 volume path
+  and Redis no-persistence flags from the audit.
+- `llm_meter.app.wiring`: the production assembly uvicorn serves. Lazy pools disposed on
+  shutdown; `/readyz` does a real `SELECT 1` (hard) and `PING` (soft), flipping the degraded
+  gauge. `PostgresApiKeyLookup` joins a key to its tenant in one indexed query.
+- `llm_meter.cli`: `create-tenant` and `list-tenants`, so the gateway is usable from a fresh
+  database.
+- Metrics recording wired through: request outcomes, cost (two counters), provider latency.
+- Verified end to end: `docker compose up` brings the stack healthy, a real request through
+  the gateway returns 200 and writes hold + refund + commit to the ledger, an exhausted
+  budget returns 402 with no ledger rows. All 20 integration tests pass on real Redis 8.8 and
+  Postgres 18.4. gitleaks is clean over the whole history.
 
 ### Changed from the original plan
 

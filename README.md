@@ -91,15 +91,48 @@ Written before an interviewer gets to write them for us.
 
 ## Quick start
 
-Not yet. Comes with v0.1.0.
+Three commands. `docker compose up` brings up the gateway, Postgres, Redis, and a fake
+provider that costs nothing; the gateway runs its migration on start.
+
+```console
+$ docker compose up -d
+
+$ docker compose exec api python -m llm_meter.cli create-tenant --name acme --budget-usd 5
+tenant:  acme  (…)
+budget:  $5.00
+
+API key (shown once, not recoverable):
+
+    lm_…
+
+$ curl http://localhost:8000/v1/chat/completions \
+    -H "Authorization: Bearer lm_…" \
+    -H "Content-Type: application/json" \
+    -d '{"model": "gpt-5.4", "messages": [{"role": "user", "content": "hello"}]}'
+{"object":"chat.completion","choices":[{"message":{"role":"assistant", ...}}],"usage":{...}}
+```
+
+The default provider is the fake one in this repository, so no request costs money. Point
+`LLM_METER_UPSTREAM_BASE_URL` and `LLM_METER_UPSTREAM_API_KEY` at a real OpenAI-compatible
+provider to bill against it. `/metrics` exposes Prometheus metrics; `/readyz` reports
+readiness (hard Postgres, soft Redis).
 
 ## Prior art
 
-Not yet: written before v0.1.0, and it will not contain the phrase "nothing like this exists".
+Not yet: written before the Prior-art tag, and it will not contain the phrase "nothing like
+this exists".
 
 ## Running the tests
 
-Not yet. Comes with v0.1.0.
+```console
+$ make test-unit          # no container runtime needed
+$ make test-integration   # spins up real Postgres and Redis via testcontainers
+$ make check              # lint + typecheck + the whole suite, what CI runs
+```
+
+`tests/test_ledger_repository.py::test_ledger_is_append_only` and
+`tests/test_redisops_redis.py::test_settle_twice_releases_once` are the load-bearing ones:
+they run against a real Postgres and a real Redis, and each goes red if its fix is removed.
 
 ## License
 

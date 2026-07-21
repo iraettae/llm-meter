@@ -78,14 +78,20 @@ built first; the container-dependent tests are written and marked `integration`.
 | ledger repository + integration harness | 1.0 | 8 integration tests (append-only, atomic finalize) |
 | auth resolver (prefix -> tenant, uniform 401) | 0.5 | offline against a fake key store |
 | HTTP surface (routes, error mapping, health, metrics) | 1.0 | 10 offline tests through ASGITransport |
-| docker compose, Dockerfile, app-role init | 0.6 | correct from the audit; runs when a runtime exists |
-| app wiring (pools, Postgres key lookup, entrypoint) | | pending: build with the runtime up so it is verified |
-| budget degradation to Postgres (ADR 0003) | | pending: needs the runtime |
-| testcontainers integration run | | blocked: no runtime |
-| README quick start, key-creation CLI, tag | | |
-| **Phase 1 total** | **~11.5** | estimate 40 |
+| docker compose, Dockerfile | 0.9 | builds and runs; verified the whole stack comes up healthy |
+| app wiring (pools, Postgres key lookup, entrypoint) | 1.2 | uvicorn serves it; readyz does a real SELECT 1 and PING |
+| end-to-end test on real infra | 0.8 | a request writes hold+refund+commit; 402 writes no hold |
+| admin CLI (create tenant + key) | 0.4 | |
+| container runtime setup (Colima) + all 20 integration tests green | 0.6 | Redis 8.8, Postgres 18.4 |
+| metrics recording, README quick start, gitleaks | 0.7 | metrics live in compose; no leaks over 30 commits |
+| budget degradation to Postgres (ADR 0003) | | remaining |
+| tag v0.1.0 (Damir's call) | | remaining: create the GitHub repo and push |
+| **Phase 1 total** | **~14.4** | estimate 40 |
 
-"Done" means: code, tests, `mypy --strict`, committed through pre-commit. Lua semantics can
-only be proved against a live server, so the Redis layer's behavioural tests are written
-ahead of time and marked `integration`; they run on the first `make test-integration` once a
-runtime exists. That ordering is deliberate, not a gap.
+The container runtime that blocked half of this arrived: Colima on Apple Virtualization, no
+sudo, native arm64. All 20 integration tests pass on real Redis 8.8 and Postgres 18.4, and
+`docker compose up` brings the gateway healthy in about four seconds. A real request through
+it returns 200 and moves money through the ledger, seen in `SELECT kind FROM ledger`.
+
+What remains before the tag: the degraded budget path (ADR 0003), and the tag itself, which
+is the creation of the GitHub repository and the first push (Damir's, per the plan).
