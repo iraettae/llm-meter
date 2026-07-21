@@ -1,5 +1,8 @@
 # llm-meter
 
+[![CI](https://github.com/iraettae/llm-meter/actions/workflows/ci.yml/badge.svg)](https://github.com/iraettae/llm-meter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A gateway to OpenAI-compatible LLM providers that answers two questions a plain proxy cannot:
 **who burned the budget**, and **what happened while the provider was down**.
 
