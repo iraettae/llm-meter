@@ -51,6 +51,7 @@ _pipeline = GatewayPipeline(
     budget=BudgetGate(_redis),
     ledger=PostgresLedger(_sessionmaker),
     upstream=HttpxUpstream(_http),
+    metrics=_metrics,
 )
 _authenticator = Authenticator(hasher=PasswordHasher(), lookup=PostgresApiKeyLookup(_sessionmaker))
 
@@ -104,5 +105,6 @@ app = create_app(
     authenticator=_authenticator,
     readiness=_readiness,
     registry=REGISTRY,
+    metrics=_metrics,
     lifespan=_lifespan,
 )

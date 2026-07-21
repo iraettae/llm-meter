@@ -27,6 +27,7 @@ from llm_meter.gateway import (
     RateLimitError,
 )
 from llm_meter.gateway.pipeline import new_request_id
+from llm_meter.observability import Metrics
 from llm_meter.tokens import ChatMessage
 
 __all__ = ["Readiness", "ReadinessResult", "create_app"]
@@ -73,12 +74,18 @@ def create_app(
     authenticator: Authenticator,
     readiness: Readiness,
     registry: CollectorRegistry,
+    metrics: Metrics | None = None,
     lifespan: Lifespan | None = None,
 ) -> FastAPI:
     app = FastAPI(title="llm-meter", docs_url=None, redoc_url=None, lifespan=lifespan)
 
     @app.exception_handler(GatewayError)
     async def _gateway_error(_request: Request, exc: GatewayError) -> JSONResponse:
+        # Rejects (raises) are counted here by their stable error_code; the pipeline counts
+        # the outcomes it returns (allowed, provider_error). Between them every request lands
+        # in exactly one bucket.
+        if metrics is not None:
+            metrics.record_outcome(exc.error_code)
         headers: dict[str, str] = {}
         if isinstance(exc, RateLimitError):
             # Retry-After is seconds per the HTTP spec; round up so it never says 0.
@@ -100,7 +107,7 @@ def create_app(
         return JSONResponse(status_code=status, content=body, headers=headers)
 
     @app.get("/metrics")
-    async def metrics() -> Response:
+    async def metrics_endpoint() -> Response:
         return PlainTextResponse(generate_latest(registry).decode(), media_type=CONTENT_TYPE_LATEST)
 
     @app.post("/v1/chat/completions")

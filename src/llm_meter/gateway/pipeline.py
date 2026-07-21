@@ -20,6 +20,7 @@ Postgres-first, then Redis: a crash in between leaves the truth in Postgres and 
 counter, which is the declared drift the reconciler fixes.
 """
 
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -38,6 +39,7 @@ from llm_meter.gateway.ports import (
     UpstreamResult,
 )
 from llm_meter.money import PicoUsd
+from llm_meter.observability import Metrics
 from llm_meter.pricing import Catalog, Usage
 from llm_meter.tokens import ChatMessage, EstimateSource, TokenEstimator
 
@@ -89,6 +91,7 @@ class GatewayPipeline:
         budget: BudgetPort,
         ledger: LedgerPort,
         upstream: UpstreamPort,
+        metrics: Metrics | None = None,
     ) -> None:
         self._catalog = catalog
         self._estimator = estimator
@@ -96,6 +99,7 @@ class GatewayPipeline:
         self._budget = budget
         self._ledger = ledger
         self._upstream = upstream
+        self._metrics = metrics
 
     async def complete(
         self, *, tenant: TenantContext, request: CompletionRequest
@@ -149,11 +153,16 @@ class GatewayPipeline:
             estimate_source=estimate.source,
         )
 
+        started = time.perf_counter()
         result = await self._upstream.complete(
             model=request.model,
             messages=[_message_dict(m) for m in request.messages],
             max_tokens=max_out,
         )
+        if self._metrics is not None:
+            self._metrics.observe_provider_latency(
+                model=request.model, seconds=time.perf_counter() - started
+            )
 
         actual_cost, reported = self._actual_cost(request.model, result, estimate_cost)
         completed = result.ok
@@ -183,6 +192,14 @@ class GatewayPipeline:
             )
         else:
             await self._budget.release(tenant_id=tenant.tenant_id, request_id=request.request_id)
+
+        if self._metrics is not None:
+            self._metrics.record_outcome("allowed" if completed else "provider_error")
+            self._metrics.record_cost(
+                model=request.model,
+                estimated_pico_usd=estimate_cost,
+                reported_pico_usd=actual_cost if completed else 0,
+            )
 
         return CompletionOutcome(
             status_code=result.status_code,

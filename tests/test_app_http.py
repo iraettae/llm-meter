@@ -85,7 +85,11 @@ def _ok_upstream() -> UpstreamResult:
 
 
 def _pipeline(
-    *, rate: _Rate | None = None, budget: _Budget | None = None, upstream: _Upstream | None = None
+    *,
+    rate: _Rate | None = None,
+    budget: _Budget | None = None,
+    upstream: _Upstream | None = None,
+    metrics: object = None,
 ) -> GatewayPipeline:
     return GatewayPipeline(
         catalog=DEFAULT_CATALOG,
@@ -94,6 +98,7 @@ def _pipeline(
         budget=budget or _Budget(),
         ledger=_Ledger(),
         upstream=upstream or _Upstream(_ok_upstream()),
+        metrics=metrics,  # type: ignore[arg-type]
     )
 
 
@@ -261,3 +266,36 @@ async def test_readyz_not_ready_is_503() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
         resp = await client.get("/readyz")
     assert resp.status_code == 503
+
+
+async def test_outcomes_are_recorded_in_the_registry() -> None:
+    """A success and a reject each land in exactly one outcome bucket, and the reject path
+    goes through the exception handler's metrics call. This also guards the closure bug where
+    the /metrics route once shadowed the metrics parameter."""
+    from prometheus_client import Counter
+    from prometheus_client.registry import CollectorRegistry as _Registry
+
+    from llm_meter.observability import Metrics
+
+    registry = _Registry()
+    metrics = Metrics(registry)
+    auth, token = _authenticator()
+    app = create_app(
+        pipeline=_pipeline(metrics=metrics),  # pipeline records the success outcome
+        authenticator=auth,
+        readiness=_ready,
+        registry=registry,
+        metrics=metrics,  # the handler records the reject outcome
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+        ok = await client.post(
+            "/v1/chat/completions", json=_body(), headers={"Authorization": f"Bearer {token}"}
+        )
+        rejected = await client.post("/v1/chat/completions", json=_body())  # no auth -> 401
+
+    assert ok.status_code == 200
+    assert rejected.status_code == 401
+    assert isinstance(metrics.requests, Counter)
+    assert registry.get_sample_value("llm_meter_requests_total", {"outcome": "allowed"}) == 1
+    assert registry.get_sample_value("llm_meter_requests_total", {"outcome": "unauthorized"}) == 1
