@@ -134,7 +134,12 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 addopts = "-q --strict-markers --strict-config"
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # testcontainers 4.14 still uses its own deprecated @wait_container_is_ready internally.
+    # Not our code and not fixable here; ignore this one message so `error` still catches ours.
+    "ignore:The @wait_container_is_ready decorator is deprecated:DeprecationWarning",
+]
 markers = [
     "integration: needs a container runtime (testcontainers spins up real Postgres and Redis)",
     "network: reaches the network (e.g. tiktoken fetching a BPE vocabulary)",
