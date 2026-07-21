@@ -101,6 +101,8 @@ ignore = [
 # A command-line check script whose entire interface is the lines it prints. T20 exists to
 # stop print() replacing a logger inside the service, which is not what happens here.
 "scripts/*" = ["T201"]
+# The admin CLI's output is its interface, same reasoning.
+"src/llm_meter/cli.py" = ["T201"]
 
 [tool.mypy]
 python_version = "3.14"

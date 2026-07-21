@@ -14,7 +14,6 @@ services:
     # old path would give an empty database on every restart.
     volumes:
       - postgres_data:/var/lib/postgresql
-      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro
     ports:
       - "5432:5432"
     healthcheck:
@@ -52,8 +51,10 @@ services:
       timeout: 3s
       retries: 15
 
-  # The gateway. Runs the migration on start, then serves. The entrypoint wiring is the next
-  # build step; this service definition is the shape it plugs into.
+  # The gateway. Runs the migration on start, then serves. Connects as the postgres
+  # superuser here; the append-only ledger is enforced by the ENABLE ALWAYS trigger, which
+  # fires for every role. Running as a dedicated non-owner role is the production hardening
+  # on top of that trigger (ADR 0004: guard rail, not security boundary).
   api:
     build:
       context: .
