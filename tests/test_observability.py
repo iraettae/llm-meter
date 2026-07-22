@@ -93,4 +93,5 @@ def test_logging_respects_level(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "kept_warning_line" in out
     assert "suppressed_info_line" not in out
-    configure_logging(level="INFO", json_output=True)  # restore for later tests
+    # No manual restore: it never worked. Setting the level back left the cached logger, and
+    # its pinned stdout, in place for the next test. The autouse fixture in conftest does it.

@@ -7,6 +7,8 @@ adapters is what makes those tests possible without a container runtime; the rea
 (BudgetGate, RateLimiter, the ledger repository, the httpx client) satisfy these structurally.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -17,8 +19,10 @@ __all__ = [
     "BudgetPort",
     "LedgerPort",
     "RateLimiterPort",
+    "StreamingUpstream",
     "UpstreamPort",
     "UpstreamResult",
+    "UpstreamStreamLike",
 ]
 
 
@@ -105,3 +109,30 @@ class UpstreamPort(Protocol):
     async def complete(
         self, *, model: str, messages: list[dict[str, object]], max_tokens: int
     ) -> UpstreamResult: ...
+
+
+class StreamingUpstream(Protocol):
+    """The streaming half, kept separate from UpstreamPort on purpose.
+
+    A test double for the non-streaming path has no business implementing an SSE stream, and
+    the pipeline only needs this when a request actually asks for `stream: true`. Splitting
+    the protocols keeps the simple fakes simple.
+    """
+
+    def stream(
+        self, *, model: str, messages: list[dict[str, object]], max_tokens: int
+    ) -> AbstractAsyncContextManager[UpstreamStreamLike]: ...
+
+
+class UpstreamStreamLike(Protocol):
+    """What an open provider stream must offer: a status, its bytes, and an error body."""
+
+    @property
+    def status_code(self) -> int: ...
+
+    @property
+    def ok(self) -> bool: ...
+
+    def aiter_bytes(self) -> AsyncIterator[bytes]: ...
+
+    async def read_error_body(self) -> dict[str, object]: ...

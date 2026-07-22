@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-07-21
+
+SSE streaming, and the accounting that survives a client hanging up mid-stream.
+
+### Added
+
+- `llm_meter.streaming`: an SSE parser that is a pure function of its bytes (incremental UTF-8
+  decode plus a line buffer, both pinned by property tests over arbitrary chunkings), stream
+  accounting that prefers the provider's `usage` and falls back to its own count for a cut
+  stream, and a relay that finalizes under `anyio.CancelScope(shield=True)` with a deadline.
+- `stream: true` on `POST /v1/chat/completions`. The pre-flight is shared with the
+  non-streaming path, so a stream cannot skip a gate; the provider's status is settled before
+  a 200 body is committed to.
+- `tests/test_stream_cancel.py`: a real uvicorn, a real provider, real storages, and a client
+  that hangs up two chunks in. Exactly one commit row, a non-zero charge, no connection left
+  in flight. Red without the shield.
+- ADR 0006: a plain `StreamingResponse` rather than sse-starlette, with what that costs.
+
+### Fixed
+
+- The per-chunk checkpoint in the relay no longer claims to be load-bearing: measured, its
+  removal reddens nothing, because a network upstream already awaits. It stays as a guard for
+  upstreams that yield without awaiting, and says so.
+
 ## [0.1.0] - 2026-07-21
 
 The skeleton and the money path: a working gateway with an append-only ledger, two-phase

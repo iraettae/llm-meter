@@ -14,6 +14,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 import pytest
+import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -23,6 +24,24 @@ from sqlalchemy.ext.asyncio import (
 
 _PG_IMAGE = "postgres:18.4-alpine"
 _REDIS_IMAGE = "redis:8.8.0-alpine"
+
+
+@pytest.fixture(autouse=True)
+def _structlog_config_does_not_leak() -> Iterator[None]:
+    """Throw away any structlog configuration a test leaves behind.
+
+    `configure_logging` sets `cache_logger_on_first_use`, and the cached logger pins the
+    `sys.stdout` object that existed when it was built. Under pytest that object is the
+    capture buffer of whichever test happened to build it, and pytest closes it at the end of
+    that test. Every later log line then goes to a closed file and raises. The symptom is a
+    test that passes alone and fails in the suite, blaming a module that never touched
+    logging: `test_a_hanging_finalizer_cannot_hang_the_worker_forever` died this way, inside
+    the `_log.error` that reports the timeout it was asserting on.
+
+    Resetting after each test keeps the leak inside the test that caused it.
+    """
+    yield
+    structlog.reset_defaults()
 
 
 @pytest.fixture(scope="session")
