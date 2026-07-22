@@ -68,6 +68,38 @@ jobs:
       # the macOS/Colima env vars from the Makefile: it spins up real Postgres and Redis.
       - run: uv run pytest -m integration
 
+  two-instance-breaker:
+    # The property that only a shared breaker has: with two gateways behind one Redis, a down
+    # provider is probed by exactly one instance during recovery, not one per instance. This
+    # is an end-to-end job rather than a unit test because the interesting failure is two real
+    # processes racing, which ASGITransport and a single event loop cannot reproduce.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: uv sync --frozen
+      - name: Bring up two gateways on one Redis
+        run: docker compose -f docker-compose.yml -f docker-compose.breaker.yml up -d --build --wait
+      - name: Create a tenant with headroom for the burst
+        id: tenant
+        run: |
+          KEY=$(docker compose exec -T api python -m llm_meter.cli create-tenant \
+            --name breaker-ci --budget-usd 100 --rps 1000 --tokens-per-minute 100000000 \
+            | grep -oE 'lm_[A-Za-z0-9_]+')
+          test -n "$KEY"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      - name: One probe across two instances
+        run: uv run python scripts/two_instance_breaker.py "${{ steps.tenant.outputs.key }}"
+      - name: Gateway logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.breaker.yml logs api api2 fake-upstream
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.breaker.yml down -v
+
   secrets:
     runs-on: ubuntu-latest
     steps:

@@ -11,6 +11,7 @@ pipeline returns, having charged zero and released the reservation. See pipeline
 
 __all__ = [
     "BudgetExceededError",
+    "CircuitOpenError",
     "GatewayError",
     "MaxTokensTooLargeError",
     "MissingScopeError",
@@ -90,3 +91,19 @@ class BudgetExceededError(GatewayError):
     def __init__(self, message: str, *, remaining_pico_usd: int) -> None:
         super().__init__(message)
         self.remaining_pico_usd = remaining_pico_usd
+
+
+class CircuitOpenError(GatewayError):
+    """The provider is already known to be down, so this request is refused without calling it.
+
+    503 and not 502: nothing upstream was contacted, so there is no bad gateway response to
+    report. This is us declining to make the call, and `Retry-After` says when it is worth
+    asking again.
+    """
+
+    status_code = 503
+    error_code = "circuit_open"
+
+    def __init__(self, message: str, *, retry_after_seconds: int) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds

@@ -1,0 +1,49 @@
+# Two api instances behind one shared Redis, for the circuit-breaker CI job.
+#
+# The property under test is the one that only a SHARED breaker has: when a provider is down,
+# exactly one probe reaches it during recovery no matter how many instances are running. A
+# single-process breaker would let every instance probe at once and knock the recovering
+# provider back over. So this override brings up a second api and points both at the same
+# Redis, which is where the breaker state lives.
+#
+# Used as an override on top of docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.breaker.yml up -d
+#
+# The breaker is deliberately impatient here (short cooldown, low threshold) so the job runs
+# in seconds rather than the production fifteen. Those knobs are settings, not constants,
+# exactly so this is possible.
+
+services:
+  api:
+    environment:
+      LLM_METER_BREAKER_FAILURE_THRESHOLD: "3"
+      LLM_METER_BREAKER_WINDOW_SECONDS: "30"
+      LLM_METER_BREAKER_COOLDOWN_SECONDS: "3"
+      LLM_METER_BREAKER_PROBE_TTL_SECONDS: "10"
+
+  # A second gateway, identical but for the port. It does NOT run the migration: the first
+  # api already did, and two concurrent `alembic upgrade head` would race to create the same
+  # tables. It waits for the first to be healthy (schema present) and then only serves.
+  api2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "llm_meter.app.wiring:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      LLM_METER_DATABASE_URL: postgresql+asyncpg://llm_meter:llm_meter@postgres:5432/llm_meter
+      LLM_METER_REDIS_URL: redis://redis:6379/0
+      LLM_METER_UPSTREAM_BASE_URL: http://fake-upstream:9000/v1
+      LLM_METER_BREAKER_FAILURE_THRESHOLD: "3"
+      LLM_METER_BREAKER_WINDOW_SECONDS: "30"
+      LLM_METER_BREAKER_COOLDOWN_SECONDS: "3"
+      LLM_METER_BREAKER_PROBE_TTL_SECONDS: "10"
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')\""]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    depends_on:
+      api:
+        condition: service_healthy

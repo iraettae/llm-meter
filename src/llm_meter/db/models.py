@@ -266,10 +266,22 @@ class Outbox(Base):
             "id",
             postgresql_where=text("processed_at IS NULL AND NOT dead"),
         ),
+        # The reconciler's join. Partial on NOT NULL because rows without a request are not
+        # reachable through it and would only make the index bigger.
+        Index(
+            "ix_outbox_request_id", "request_id", postgresql_where=text("request_id IS NOT NULL")
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     kind: Mapped[str] = mapped_column(Text)
+    #: Denormalised out of the payload so the reconciler can join on it. A JSONB expression
+    #: would work and would be a sequential scan; the reconciler runs every minute over every
+    #: tenant, which is exactly where that stops being acceptable. Nullable because a future
+    #: outbox kind need not be about a single request.
+    request_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, default=None
+    )
     payload: Mapped[dict[str, object]] = mapped_column(JSONB)
     created_at: Mapped[datetime.datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=text("now()")
@@ -280,11 +292,14 @@ class Outbox(Base):
     processed_at: Mapped[datetime.datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), default=None
     )
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    #: server_default, not just default: a queue table is written to by more than the ORM
+    #: (repair scripts, psql, fixtures), and a NOT NULL column whose default exists only in
+    #: Python rejects every one of those writers.
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     next_retry_at: Mapped[datetime.datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=text("now()")
     )
     last_error: Mapped[str | None] = mapped_column(Text, default=None)
     #: Poison-pill flag: set after the retry budget is exhausted, so one bad row cannot
     #: wedge the queue forever. Dead rows are visible, not deleted.
-    dead: Mapped[bool] = mapped_column(Boolean, default=False)
+    dead: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))

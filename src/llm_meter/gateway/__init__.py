@@ -2,6 +2,7 @@
 
 from llm_meter.gateway.errors import (
     BudgetExceededError,
+    CircuitOpenError,
     GatewayError,
     MaxTokensTooLargeError,
     MissingScopeError,
@@ -26,6 +27,7 @@ from llm_meter.gateway.upstream import HttpxUpstream, build_upstream_client
 __all__ = [
     "BudgetExceededError",
     "BudgetPort",
+    "CircuitOpenError",
     "CompletionOutcome",
     "CompletionRequest",
     "GatewayError",

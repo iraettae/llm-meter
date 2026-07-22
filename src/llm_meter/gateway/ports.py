@@ -26,6 +26,26 @@ __all__ = [
 ]
 
 
+class BreakerDecisionLike(Protocol):
+    @property
+    def allowed(self) -> bool: ...
+
+
+class BreakerPort(Protocol):
+    """The circuit breaker as the pipeline needs it: one question and two answers.
+
+    Narrower than the real breaker on purpose. The pipeline has no business knowing about
+    half-open states or probe claims, and a test double that had to model them would be
+    modelling the implementation instead of the contract.
+    """
+
+    async def check(self, *, model: str) -> BreakerDecisionLike: ...
+
+    async def record_success(self, *, model: str) -> None: ...
+
+    async def record_failure(self, *, model: str) -> None: ...
+
+
 class RateLimiterPort(Protocol):
     async def check(
         self, *, tenant_id: str, rps_max: int, tokens_per_minute_max: int, token_cost: int

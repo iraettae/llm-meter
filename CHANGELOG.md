@@ -5,6 +5,54 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-07-22
+
+The background half: the outbox worker, the reconciler, and a circuit breaker shared across
+instances. Redis stops being touched on the request path at all.
+
+### Added
+
+- `llm_meter.worker`: an asyncio outbox worker (no framework, ADR 0001). Claims rows with
+  `FOR UPDATE SKIP LOCKED` under a lease, releases the Redis reservation (idempotent by the
+  settle marker), and writes the hourly rollup and the `processed_at` stamp in one
+  transaction. The order of the two side effects is the load-bearing part and is tested by
+  killing the worker in the gap between them.
+- `llm_meter.worker.reconciler`: a minute-timer that makes the Redis counters agree with the
+  ledger. Reads Redis before Postgres and corrects by the delta with `INCRBY`, so live traffic
+  between the two reads survives. Returns an abandoned hold to the tenant after 15 minutes.
+  Mutual exclusion between replicas is `pg_try_advisory_xact_lock`, not "run one scheduler".
+  Exports `llm_meter_budget_drift_pico_usd`, signed because the sign is the diagnosis.
+- `llm_meter.worker.retention`: deletes processed outbox rows older than two weeks, in bounded
+  chunks, and never touches an unprocessed row however old.
+- `llm_meter.breaker`: a circuit breaker whose state lives in Redis, keyed by provider and
+  model, so N instances form one breaker. The half-open probe is claimed by exactly one
+  instance through an atomic Lua operation with a mandatory TTL. Fails open when Redis is down
+  (ADR 0007).
+- The breaker in the request pipeline, consulted after the rate limit and before any budget is
+  reserved, so shedding load costs one Redis call rather than a reservation and a hold to undo.
+  It learns only from the provider's own health, never from a rejection of ours.
+- `llm_meter.outbox`: a versioned settlement payload, imported by both the API that writes it
+  and the worker that reads it, so a renamed field is a build error rather than a 3am
+  `KeyError`. A payload the worker cannot read is a dead row, not an infinite retry.
+- Migration 0002: an indexed `request_id` on the outbox for the reconciler's join, built
+  `CONCURRENTLY` so it does not lock the request path, plus `server_default`s for `attempts`
+  and `dead` so a non-ORM writer no longer hits a not-null violation.
+- A `worker` service in compose, and a two-instance breaker job in CI (`docker compose` with
+  two real gateways on one Redis) proving exactly one probe reaches a downed provider.
+- ADR 0007 (breaker), and ADR 0001 extended with what the implementation confirmed and
+  corrected.
+
+### Fixed
+
+- The non-streaming path no longer keeps its own copy of the pre-flight; it shares `_preflight`
+  with the streaming path, so "both paths pass the same gates in the same order" is now true
+  rather than aspirational.
+- Production wiring passed no `streaming_upstream`, so every `stream: true` request returned a
+  500 in a real deployment while the whole test suite stayed green (the tests built their own
+  pipeline). Both the streaming upstream and the breaker are now wired in `app.wiring`.
+- structlog configuration no longer leaks between tests (a test that passed alone and failed
+  in the suite), via an autouse reset fixture.
+
 ## [0.2.0] - 2026-07-21
 
 SSE streaming, and the accounting that survives a client hanging up mid-stream.

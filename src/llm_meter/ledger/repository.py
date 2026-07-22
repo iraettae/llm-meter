@@ -20,11 +20,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from llm_meter.db import LedgerEntry, Outbox
+from llm_meter.outbox import OUTBOX_KIND_SETTLE
 from llm_meter.tokens import EstimateSource
 
 __all__ = ["PostgresLedger"]
-
-_OUTBOX_KIND_SETTLE = "budget_settle"
 
 
 class PostgresLedger:
@@ -89,7 +88,13 @@ class PostgresLedger:
                 )
             # Same transaction as the ledger rows: the worker learns of this settlement
             # exactly when the money moved, never before and never not-at-all.
-            session.add(Outbox(kind=_OUTBOX_KIND_SETTLE, payload=outbox_payload))
+            session.add(
+                Outbox(
+                    kind=OUTBOX_KIND_SETTLE,
+                    request_id=request_uuid,
+                    payload=outbox_payload,
+                )
+            )
 
     async def tenant_used_pico_usd(self, tenant_id: str) -> int:
         """SUM over the tenant's ledger. The source of truth for the degraded budget path

@@ -45,8 +45,17 @@ def test_no_metric_carries_a_tenant_label() -> None:
     """The cardinality guarantee, as a test: `tenant` must not be a label on anything."""
     registry = CollectorRegistry()
     Metrics(registry)
-    exposition = generate_latest(registry).decode()
-    assert "tenant" not in exposition
+    label_names = {
+        label
+        for family in registry.collect()
+        for sample in family.samples
+        for label in sample.labels
+    }
+    # On the labels, not on the exposition text. Grepping the whole exposition for the word
+    # also matches HELP strings, so a metric whose description merely mentions tenants failed
+    # a test about cardinality. The thing that costs money is a label.
+    assert "tenant" not in label_names
+    assert "tenant_id" not in label_names
 
 
 def test_degraded_gauge_flips() -> None:
@@ -95,3 +104,49 @@ def test_logging_respects_level(capsys: pytest.CaptureFixture[str]) -> None:
     assert "suppressed_info_line" not in out
     # No manual restore: it never worked. Setting the level back left the cached logger, and
     # its pinned stdout, in place for the next test. The autouse fixture in conftest does it.
+
+
+def test_circuit_state_is_a_stateset_not_a_number() -> None:
+    """A number (0/1/2) needs a legend to read and invites averaging, and the mean of "closed"
+    and "open" is nothing. A stateset exposes one series per state with a 0/1 flag."""
+    registry = CollectorRegistry()
+    metrics = Metrics(registry)
+    metrics.set_circuit_state(model="gpt-5.4", state="open")
+
+    assert (
+        _value(
+            registry,
+            "llm_meter_circuit_state",
+            {"model": "gpt-5.4", "llm_meter_circuit_state": "open"},
+        )
+        == 1.0
+    )
+    assert (
+        _value(
+            registry,
+            "llm_meter_circuit_state",
+            {"model": "gpt-5.4", "llm_meter_circuit_state": "closed"},
+        )
+        == 0.0
+    )
+
+
+def test_budget_drift_keeps_its_sign() -> None:
+    """The sign is the diagnosis: which way the counters are wrong. An unsigned gauge would
+    merge denying-a-tenant-their-money with letting-one-overspend into one number."""
+    registry = CollectorRegistry()
+    metrics = Metrics(registry)
+    metrics.set_budget_drift(-4200)
+    assert _value(registry, "llm_meter_budget_drift_pico_usd", {}) == -4200.0
+
+
+def test_outbox_outcomes_are_separate_series() -> None:
+    registry = CollectorRegistry()
+    metrics = Metrics(registry)
+    metrics.record_outbox_processed(replayed=False)
+    metrics.record_outbox_processed(replayed=True)
+    metrics.record_outbox_failed(dead=True)
+
+    assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "processed"}) == 1.0
+    assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "replayed"}) == 1.0
+    assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "dead"}) == 1.0
