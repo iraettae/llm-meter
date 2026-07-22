@@ -6,6 +6,7 @@ error mapping, auth, and scope logic end to end, without a container.
 """
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
@@ -84,12 +85,42 @@ def _ok_upstream() -> UpstreamResult:
     )
 
 
+class _FakeStream:
+    """An already-open provider stream that just replays a list of chunks."""
+
+    def __init__(self, chunks: list[bytes], status_code: int = 200) -> None:
+        self._chunks = chunks
+        self.status_code = status_code
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 300
+
+    async def aiter_bytes(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+
+    async def read_error_body(self) -> dict[str, object]:
+        return {"error": {"message": "fake upstream refused"}}
+
+
+class _StreamingUpstream:
+    def __init__(self, chunks: list[bytes], status_code: int = 200) -> None:
+        self._chunks = chunks
+        self._status = status_code
+
+    @asynccontextmanager
+    async def stream(self, **_: object) -> AsyncIterator[_FakeStream]:
+        yield _FakeStream(self._chunks, self._status)
+
+
 def _pipeline(
     *,
     rate: _Rate | None = None,
     budget: _Budget | None = None,
     upstream: _Upstream | None = None,
     metrics: object = None,
+    streaming: object = None,
 ) -> GatewayPipeline:
     return GatewayPipeline(
         catalog=DEFAULT_CATALOG,
@@ -99,6 +130,7 @@ def _pipeline(
         ledger=_Ledger(),
         upstream=upstream or _Upstream(_ok_upstream()),
         metrics=metrics,  # type: ignore[arg-type]
+        streaming_upstream=streaming,  # type: ignore[arg-type]
     )
 
 
@@ -193,17 +225,36 @@ async def test_happy_path_returns_the_provider_body(
     assert resp.json()["choices"][0]["message"]["content"] == "hi"
 
 
-async def test_stream_true_is_rejected_with_a_clear_400(
-    client_and_token: tuple[httpx.AsyncClient, str],
-) -> None:
-    client, token = client_and_token
-    resp = await client.post(
-        "/v1/chat/completions",
-        json=_body(stream=True),
-        headers={"Authorization": f"Bearer {token}"},
+async def test_stream_true_returns_an_sse_response() -> None:
+    """The streaming route end to end through HTTP, with a fake provider stream.
+
+    Cancellation is not what this checks (that needs a real server: see
+    tests/test_stream_cancel.py). This pins the route: SSE headers, bytes relayed verbatim.
+    """
+    chunks = [
+        b'data: {"choices":[{"delta":{"content":"one "}}]}\n\n',
+        b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    auth, token = _authenticator()
+    app = create_app(
+        pipeline=_pipeline(streaming=_StreamingUpstream(chunks)),
+        authenticator=auth,
+        readiness=_ready,
+        registry=CollectorRegistry(),
     )
-    assert resp.status_code == 400
-    assert resp.json()["error"]["code"] == "stream_unsupported"
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+        resp = await client.post(
+            "/v1/chat/completions",
+            json=_body(stream=True),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.content == b"".join(chunks)  # verbatim, not re-encoded
 
 
 async def test_unknown_model_is_400() -> None:

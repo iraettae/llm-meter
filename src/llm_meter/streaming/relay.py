@@ -13,10 +13,14 @@ facts measured against a real uvicorn (docs/notes/sse-cancellation.md):
    runs inside `anyio.CancelScope(shield=True)`, with a hard timeout so a shield cannot become
    a hang.
 
-3. **Relaying needs a real checkpoint per chunk.** Because `send()` returns instantly once the
-   client is gone, a loop with no await never yields to the event loop, the disconnect
-   listener never gets scheduled, and the worker spins at 100% CPU forever. `anyio.sleep(0)`
-   after each chunk is that checkpoint. It looks like a no-op and is not one.
+3. **The relay loop needs a checkpoint per chunk, but usually already has one.** Because
+   `send()` returns instantly once the client is gone, a loop with no await never yields to
+   the event loop, the disconnect listener never gets scheduled, and the worker spins at 100%
+   CPU. With a network upstream the `async for` is itself that await, so the explicit
+   checkpoint below changes nothing: removing it reddens no test, measured. It is kept as a
+   guard for an upstream that yields WITHOUT awaiting (a buffered or in-memory one, which is
+   what the offline fakes are), where the loop would otherwise never yield. Stated plainly
+   rather than dressed up as load-bearing.
 
 The relay never charges from inside the generator. It accumulates, and `finalize` is called
 once by the owner of the response, shielded.
@@ -48,9 +52,14 @@ class StreamRelay:
         *,
         chunks: AsyncIterator[bytes],
         finalizer: Callable[[StreamUsage], Awaitable[None]],
+        closer: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._chunks = chunks
         self._finalizer = finalizer
+        #: Releases the upstream connection. Runs first inside the shield, so the provider
+        #: stops generating and the pool gets its connection back even when the client left
+        #: mid-stream. Without this the pool leaks one connection per abandoned request.
+        self._closer = closer
         self._parser = SseParser()
         self._accounting = StreamAccounting()
         self._finalized = False
@@ -67,8 +76,9 @@ class StreamRelay:
                 for event in self._parser.feed(chunk):
                     self._accounting.feed(event)
                 yield chunk
-                # The checkpoint from fact 3. Without it a disconnected client means a busy
-                # loop that never lets the disconnect listener run.
+                # Fact 3: a guard for upstreams that yield without awaiting. A network
+                # upstream already awaits, so this is belt-and-braces, not the thing that
+                # makes cancellation work.
                 await anyio.lowlevel.checkpoint()
         finally:
             await self.finalize()
@@ -86,6 +96,11 @@ class StreamRelay:
         usage = self._accounting.usage()
         with anyio.CancelScope(shield=True):
             with anyio.move_on_after(FINALIZE_TIMEOUT_SECONDS):
+                # Close the upstream first: stop the provider generating tokens nobody will
+                # read, and hand the connection back to the pool before the slower ledger
+                # write. Both are inside the one shield, so a cancellation skips neither.
+                if self._closer is not None:
+                    await self._closer()
                 await self._finalizer(usage)
                 return
         # Reaching here means the deadline fired: the ledger write did not complete. Say so

@@ -5,8 +5,9 @@ the error mapping, and the health logic are all testable offline with fakes, and
 production wiring (real pools, real adapters) lives separately in `wiring.py`. The app never
 reaches for a global.
 
-Scope for v0.1.0 is honest and enforced: text-only, non-stream chat completions. A `stream:
-true` request gets a clear 400 pointing at the streaming release, not a half-working stream.
+Scope is text-only chat completions with a single choice, streaming or not. A streaming
+request takes a different route through the pipeline (`open_stream`) because the pre-flight
+and the provider's status have to be settled before a 200 body is committed to.
 """
 
 from collections.abc import Awaitable, Callable
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
 from pydantic import BaseModel, Field
 
@@ -26,7 +27,7 @@ from llm_meter.gateway import (
     GatewayPipeline,
     RateLimitError,
 )
-from llm_meter.gateway.pipeline import new_request_id
+from llm_meter.gateway.pipeline import TenantContext, new_request_id
 from llm_meter.observability import Metrics
 from llm_meter.tokens import ChatMessage
 
@@ -115,15 +116,7 @@ def create_app(
         authed = await authenticator.authenticate(_bearer_token(request))
 
         if body.stream:
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "error": {
-                        "message": "streaming is not supported yet; it arrives in a later release",
-                        "code": "stream_unsupported",
-                    }
-                },
-            )
+            return await _stream_response(pipeline, authed.tenant, body)
 
         outcome = await pipeline.complete(
             tenant=authed.tenant,
@@ -140,6 +133,44 @@ def create_app(
         return JSONResponse(status_code=outcome.status_code, content=_jsonable(outcome.body))
 
     return app
+
+
+async def _stream_response(
+    pipeline: GatewayPipeline, tenant: TenantContext, body: _ChatCompletionBody
+) -> Response:
+    """Open the provider stream, then hand its bytes to the client.
+
+    The split matters: `open_stream` does the pre-flight and learns the provider's status
+    before any of the response is committed to, so a 402 or a provider 429 is still a proper
+    error response rather than an empty 200 stream.
+
+    Plain StreamingResponse, not sse-starlette (ADR 0006): disconnect detection is identical
+    under uvicorn, we relay bytes verbatim so its event formatting is unused, and its
+    keep-alive pings would have to be disabled anyway. These four headers are what it adds.
+    """
+    opened = await pipeline.open_stream(
+        tenant=tenant,
+        request=CompletionRequest(
+            request_id=new_request_id(),
+            model=body.model,
+            messages=[
+                ChatMessage(role=m.role, content=m.content, name=m.name) for m in body.messages
+            ],
+            requested_max_tokens=body.resolved_max_tokens(),
+            stream=True,
+        ),
+    )
+    if opened.relay is None:
+        return JSONResponse(status_code=opened.error_status or 502, content=opened.error_body or {})
+    return StreamingResponse(
+        opened.relay.relay(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 def _bearer_token(request: Request) -> str | None:
