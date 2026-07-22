@@ -233,3 +233,34 @@ async def test_the_lock_is_released_when_the_tick_ends(
 
     assert (await reconciler.tick()).ran
     assert (await reconciler.tick()).ran
+
+
+async def test_the_tick_sets_the_backlog_gauge(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    make_tenant: Callable[..., Awaitable[str]],
+) -> None:
+    """The runbook's "is the worker keeping up" gauge is sampled inside the reconcile tick.
+    Two unprocessed rows in, the gauge reads two; a processed row does not count."""
+    from prometheus_client import CollectorRegistry
+
+    from llm_meter.observability import Metrics
+
+    await make_tenant()
+    async with sessionmaker() as session, session.begin():
+        await session.execute(text("DELETE FROM outbox"))
+        await session.execute(
+            text(
+                "INSERT INTO outbox (kind, payload, processed_at) VALUES"
+                " ('budget_settle', '{}'::jsonb, NULL),"
+                " ('budget_settle', '{}'::jsonb, NULL),"
+                " ('budget_settle', '{}'::jsonb, now())"
+            )
+        )
+
+    registry = CollectorRegistry()
+    metrics = Metrics(registry)
+    report = await Reconciler(sessionmaker, BudgetGate(redis), metrics=metrics).tick()
+
+    assert report.ran
+    assert registry.get_sample_value("llm_meter_outbox_pending_rows", {}) == 2.0

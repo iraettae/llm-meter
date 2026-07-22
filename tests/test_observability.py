@@ -150,3 +150,13 @@ def test_outbox_outcomes_are_separate_series() -> None:
     assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "processed"}) == 1.0
     assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "replayed"}) == 1.0
     assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "dead"}) == 1.0
+
+
+def test_outbox_pending_is_a_plain_gauge() -> None:
+    """Backlog depth, set to an absolute value, not incremented. It answers "how deep is the
+    tail right now", so the last write wins rather than accumulating."""
+    registry = CollectorRegistry()
+    metrics = Metrics(registry)
+    metrics.set_outbox_pending(7)
+    metrics.set_outbox_pending(3)
+    assert _value(registry, "llm_meter_outbox_pending_rows", {}) == 3.0

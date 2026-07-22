@@ -84,6 +84,15 @@ class Metrics:
             states=["closed", "open", "half_open"],
             registry=registry,
         )
+        # The unprocessed tail of the outbox right now: the runbook's "is the worker keeping
+        # up" gauge. Set by the reconciler, which already holds an advisory lock once a minute,
+        # so exactly one replica reports it; dashboards aggregate with max() across replicas.
+        # A rising value with a flat processed rate is a stuck worker, not a busy one.
+        self.outbox_pending_rows = Gauge(
+            "llm_meter_outbox_pending_rows",
+            "Outbox rows not yet processed and not dead. Worker backlog depth.",
+            registry=registry,
+        )
 
     def record_outcome(self, outcome: str) -> None:
         self.requests.labels(outcome=outcome).inc()
@@ -109,6 +118,9 @@ class Metrics:
 
     def set_budget_drift(self, drift_pico_usd: int) -> None:
         self.budget_drift_pico_usd.set(drift_pico_usd)
+
+    def set_outbox_pending(self, rows: int) -> None:
+        self.outbox_pending_rows.set(rows)
 
     def record_reconcile_repair(self) -> None:
         self.reconcile_repairs.inc()
