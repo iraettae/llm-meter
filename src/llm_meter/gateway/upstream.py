@@ -12,12 +12,41 @@ reported", so the pipeline falls back to its own count rather than writing nonse
 ledger.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
 import httpx
 
 from llm_meter.config import Settings
 from llm_meter.gateway.ports import UpstreamResult
 
-__all__ = ["HttpxUpstream", "build_upstream_client"]
+__all__ = ["HttpxUpstream", "UpstreamStream", "build_upstream_client"]
+
+
+@dataclass(slots=True)
+class UpstreamStream:
+    """An open streaming response: its status and the bytes still arriving on it."""
+
+    status_code: int
+    _response: httpx.Response
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 300
+
+    def aiter_bytes(self) -> AsyncIterator[bytes]:
+        return self._response.aiter_bytes()
+
+    async def read_error_body(self) -> dict[str, object]:
+        """For a non-2xx stream: drain the (short) body so it can be returned to the client."""
+        await self._response.aread()
+        try:
+            parsed = self._response.json()
+        except ValueError:
+            return {"error": {"message": self._response.text[:500]}}
+        return parsed if isinstance(parsed, dict) else {"error": {"message": "non-object body"}}
+
 
 # Timeout/transport failures map to these, so the client never raises at the pipeline.
 _TIMEOUT_STATUS = 504
@@ -81,6 +110,30 @@ class HttpxUpstream:
             completion_tokens=completion,
             cached_tokens=cached,
         )
+
+    @asynccontextmanager
+    async def stream(
+        self, *, model: str, messages: list[dict[str, object]], max_tokens: int
+    ) -> AsyncIterator[UpstreamStream]:
+        """Open a streaming completion. The caller owns the lifetime.
+
+        `include_usage` is requested so the provider sends a final usage chunk; the relay
+        falls back to its own count when it does not arrive, which is exactly what a cut
+        stream looks like.
+
+        Exiting this context manager closes the upstream connection, which is what cancels
+        the generation when the client goes away. The relay does that inside a shielded
+        scope, so an outer cancellation cannot skip it and leak the connection.
+        """
+        payload = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        async with self._client.stream("POST", "chat/completions", json=payload) as response:
+            yield UpstreamStream(status_code=response.status_code, _response=response)
 
 
 def _failure(status: int, message: str) -> UpstreamResult:
