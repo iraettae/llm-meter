@@ -5,6 +5,51 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-07-23
+
+Observability, built from a runbook rather than from a list of exporters. The question the whole
+tag answers is "where did the time and the money go for THIS request", and the answer is a trace.
+
+### Added
+
+- `docs/runbook.md`: the operator questions, each with symptom, exact metric, and action, written
+  before the metrics. Every metric and Grafana panel maps to a row here.
+- `llm_meter.observability.tracing`: a tolerant tracer setup (a real provider even with no
+  collector, so trace ids exist for exemplars), W3C traceparent inject/extract, and the
+  `link_from_traceparent` helper the worker uses.
+- Manual money spans `budget.reserve`, `provider.call`, `budget.commit` with attributes tenant,
+  model, cost.estimated, cost.reported, degraded. `ReserveResult` now carries `degraded` so the
+  span can record whether a request was served on the Postgres fallback path.
+- The api serialises the request's `traceparent` into the outbox row; the worker's `budget.commit`
+  span links back to the request trace (a link, not a parent: the settlement outlives the
+  request). `tests/test_trace_link.py::test_worker_span_linked_to_request_trace` proves it and goes
+  red, a trace orphan, when the serialisation is removed.
+- Exemplars: the `provider.call` trace id is attached to the latency histogram, and `/metrics` now
+  content-negotiates OpenMetrics so the exemplar survives to the wire. The previous plain-text
+  endpoint dropped every exemplar silently.
+- `llm_meter.observability.instrument`: auto-instrumentation for FastAPI, SQLAlchemy, redis, httpx
+  and asyncpg, wired only from the two process entry points, with the frozen `sqlalchemy<2.1` pin
+  the instrumentor's own constraint depends on.
+- `llm_meter_outbox_pending_rows` gauge for the worker-backlog runbook row, sampled inside the
+  reconcile tick.
+- The backend as code: otel-collector, Tempo, Prometheus (with `--enable-feature=exemplar-storage`)
+  and Grafana in compose, plus provisioned datasources (with the exemplar-to-Tempo link) and a
+  runbook-first dashboard in `grafana/dashboards`.
+- Eight OpenTelemetry dependencies, resolved clean against the frozen stack (verified: no
+  downgrade of sqlalchemy 2.0.51 / redis 8.0.1 / httpx 0.28.1, and no httpx2 or grpcio).
+
+### Verified
+
+- End to end on the live stack: a request's exemplar `trace_id` resolves in Tempo to a waterfall
+  containing `budget.reserve` and `provider.call`; the worker's linked `budget.commit` is its own
+  trace under `service.name=llm-meter-worker`; Prometheus stores the exemplar; Grafana loads the
+  datasources and the dashboard from git with the metric-to-trace jump configured.
+
+### Changed
+
+- `/metrics` returns OpenMetrics when the caller asks for it (as Prometheus does), plain text
+  otherwise. The content type is negotiated, not fixed.
+
 ## [0.3.0] - 2026-07-22
 
 The background half: the outbox worker, the reconciler, and a circuit breaker shared across
