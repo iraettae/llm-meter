@@ -6,19 +6,28 @@
 A gateway to OpenAI-compatible LLM providers that answers two questions a plain proxy cannot:
 **who burned the budget**, and **what happened while the provider was down**.
 
-> **Scope, stated up front.** Text-only chat completions, a single `choice`, no tools, no images,
-> no non-chat endpoints. This is a depth project, not a breadth project. If you need routing across
-> many providers with fallbacks, you want [LiteLLM](https://github.com/BerriAI/litellm), and the
-> Prior art section below says so honestly.
+> **Scope, stated up front.** Text-only chat completions, streaming or not, a single `choice`,
+> no tools, no images, no non-chat endpoints. This is a depth project, not a breadth project. If
+> you need routing across many providers with fallbacks, you want
+> [LiteLLM](https://github.com/BerriAI/litellm), and the Prior art section below says so honestly.
+
+> **The one file to open first.**
+> [`tests/test_stream_cancel.py`](tests/test_stream_cancel.py). A client closes the tab on the
+> second chunk while the provider keeps generating. Against a real uvicorn, a real Postgres and
+> a real Redis, it checks that the ledger ends up with exactly one `commit`, that the burned
+> tokens were charged, and that no upstream connection was left in flight. Delete the
+> `anyio.CancelScope(shield=True)` from `StreamRelay.finalize` and the commit count goes to
+> zero: the cancellation eats the finalization, and the money quietly disappears.
 
 > **Every decision is written down.** Every architectural choice is recorded in
 > [`docs/adr/`](docs/adr/) with the alternatives that were rejected and why. Three of those
 > decisions overrule the original plan, because checking it against 2026 reality broke it:
 > see [`docs/dependency-audit.md`](docs/dependency-audit.md).
 
-**Status: pre-v0.1.0, under construction.** This README grows with the code. Sections marked
-"not yet" are not yet. Nothing here claims to be production-ready and nothing here is measured on
-a real provider.
+**Status: v0.2.0.** Working and tested end to end, but not finished: the outbox worker, the
+reconciler, the circuit breaker and the full observability stack are later tags. Nothing here
+claims to be production-ready, and every number below was measured against the fake provider in
+this repository, not against a real one.
 
 ## Why this exists
 
@@ -66,13 +75,19 @@ Every one of these has an ADR with the rejected alternatives.
   on Redis. A component we explicitly allow to fail must not drop every instance out of the load
   balancer.
 - [0003](docs/adr/0003-budget-fail-open-degrade-to-postgres.md) With Redis down, budget enforcement
-  degrades **to Postgres** rather than failing open or closed. The degraded path is stricter than
-  the fast path, and that is worth saying out loud.
+  degrades **to Postgres** rather than failing open or closed: the ledger already contains the
+  in-flight holds, so it stands in for the Redis counter. The first draft of that ADR claimed the
+  degraded path was perfectly atomic; it is not, and the ADR now states the bounded overshoot
+  plainly.
 - [0004](docs/adr/0004-money-representation-pico-usd.md) Money is `pico_usd` (1e-12 USD) as
   `BIGINT`. Not `micro_usd`: one micro_usd buys 357 cached DeepSeek tokens, so rounding per row
   would make short cheap requests free. Cost is an exact product of two integers, never a division.
 - [0005](docs/adr/0005-staying-on-httpx.md) `httpx` has had no stable release since 2024-12-06.
   We stay on it deliberately, and the migration trigger is written down in advance.
+- [0006](docs/adr/0006-plain-streaming-response.md) A plain `StreamingResponse`, not
+  sse-starlette: disconnect detection under uvicorn is identical, we relay bytes verbatim, and
+  its keep-alive pings would have to be disabled anyway (`ping=0` does not disable them, it
+  floods). What that costs is written down.
 
 ## Limitations
 
@@ -133,9 +148,15 @@ $ make test-integration   # spins up real Postgres and Redis via testcontainers
 $ make check              # lint + typecheck + the whole suite, what CI runs
 ```
 
-`tests/test_ledger_repository.py::test_ledger_is_append_only` and
-`tests/test_redisops_redis.py::test_settle_twice_releases_once` are the load-bearing ones:
-they run against a real Postgres and a real Redis, and each goes red if its fix is removed.
+The load-bearing ones, each red without its fix and each run against real infrastructure:
+
+| Test | Goes red when |
+|---|---|
+| `test_stream_cancel.py::test_client_disconnect_commits_exactly_once` | the shield is removed from `StreamRelay.finalize` |
+| `test_ledger_repository.py::test_ledger_is_append_only` | the `ENABLE ALWAYS` trigger leaves the migration |
+| `test_redisops_redis.py::test_settle_twice_releases_once` | `settle.lua` loses its reservation marker |
+| `test_money_units.py::test_cost_identity_is_exact` | any float or division enters the money path |
+| `test_sse_parser.py::test_utf8_codepoint_split_across_chunks` | chunks are decoded separately instead of incrementally |
 
 ## License
 
