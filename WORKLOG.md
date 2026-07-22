@@ -92,5 +92,22 @@ sudo, native arm64. All 20 integration tests pass on real Redis 8.8 and Postgres
 `docker compose up` brings the gateway healthy in about four seconds. A real request through
 it returns 200 and moves money through the ledger, seen in `SELECT kind FROM ledger`.
 
-What remains before the tag: the degraded budget path (ADR 0003), and the tag itself, which
-is the creation of the GitHub repository and the first push (Damir's, per the plan).
+v0.1.0 is tagged and the CI is green on all five jobs.
+
+## Phase 2: streaming (v0.2.0)
+
+| Work | Hours | Note |
+|---|---|---|
+| reading uvicorn/starlette on disconnect, reproducing it locally | 0.8 | three facts written down in `docs/notes/sse-cancellation.md` |
+| SSE parser as a pure function of bytes | 0.7 | incremental decoder + line buffer, property test over arbitrary chunkings |
+| stream accounting (provider usage, fallback for a cut stream) | 0.4 | |
+| the relay and its shielded finalize | 0.9 | the checkpoint turned out not to be load-bearing; measured and said so |
+| streaming through the pipeline, pre-flight shared with the non-stream path | 0.8 | so a stream cannot skip a gate |
+| the disconnect test on a real uvicorn | 1.1 | the pool assertion was wrong first: an idle keep-alive connection is not a leak |
+| ADR 0006, README, changelog | 0.5 | |
+| structlog config leaking between tests | 0.3 | a test that passed alone and failed in the suite |
+| **Phase 2 total** | **~5.5** | estimate 12 |
+
+The hour that mattered was the one spent proving the mechanism rather than assuming it.
+`httpx.ASGITransport` has no socket, so under it there is no disconnect to detect and the
+whole thing looks like it works. It only means anything against a real server.
