@@ -6,10 +6,18 @@ reconciler); it is never the source of truth. Postgres is.
 
 from llm_meter.redisops.scripts import (
     BudgetGate,
+    BudgetSnapshot,
     RateDecision,
     RateLimiter,
     ReserveResult,
     SettleResult,
 )
 
-__all__ = ["BudgetGate", "RateDecision", "RateLimiter", "ReserveResult", "SettleResult"]
+__all__ = [
+    "BudgetGate",
+    "BudgetSnapshot",
+    "RateDecision",
+    "RateLimiter",
+    "ReserveResult",
+    "SettleResult",
+]

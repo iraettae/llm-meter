@@ -11,9 +11,9 @@ raw "I did this in N hours".
 | Phase | Scope | Estimate, h | Actual, h |
 |---|---|---:|---:|
 | 0 | Version audit, repository skeleton | 0 | 1.5 |
-| 1 | v0.1.0: skeleton and money | 40 | ~6.4 so far |
-| 2 | v0.2.0: SSE streaming with cancellation | 26 | |
-| 3 | v0.3.0: worker, outbox, reconciler, breaker | 22 | |
+| 1 | v0.1.0: skeleton and money | 40 | ~15.5 |
+| 2 | v0.2.0: SSE streaming with cancellation | 26 | ~5.5 |
+| 3 | v0.3.0: worker, outbox, reconciler, breaker | 22 | ~7.5 |
 | 4 | v0.4.0: observability | 26 | |
 | 5 | v0.4.1: load and documentation | 16 | |
 | | **Total** | **130** | |
@@ -111,3 +111,31 @@ v0.1.0 is tagged and the CI is green on all five jobs.
 The hour that mattered was the one spent proving the mechanism rather than assuming it.
 `httpx.ASGITransport` has no socket, so under it there is no disconnect to detect and the
 whole thing looks like it works. It only means anything against a real server.
+
+## Phase 3: worker, reconciler, breaker (v0.3.0)
+
+| Work | Hours | Note |
+|---|---|---|
+| outbox worker: claim lease, the two side effects in order, poison pills | 1.4 | the order is the whole thing; killed the worker in the gap to prove it |
+| the versioned settlement payload shared by writer and reader | 0.4 | a renamed field is a build error, not a 3am KeyError |
+| reconciler: Redis-before-Postgres, delta correction, abandoned holds | 1.5 | lag-is-not-drift was the subtle one; `_TRUTH_SQL` counts a pending row as reserved |
+| retention: bounded chunks, never an unprocessed row | 0.4 | |
+| circuit breaker: shared state, the claimed probe, the four-key rewrite | 1.6 | one key made "cooling down" and "probe now" the same observation; split them |
+| wiring the breaker into the pipeline in the right place | 0.5 | after rate limit, before reserve, so shedding load costs one Redis call |
+| migration 0002 (request_id, CONCURRENTLY, server defaults) | 0.5 | a non-ORM INSERT hit a not-null violation the ORM defaults hid |
+| the two-instance breaker CI job (compose + driver) | 0.9 | ran it locally first; one probe across two real gateways |
+| tests for all of the above, plus the redness demonstrations | 0.9 | including finding that the 20-instance test passed on a broken breaker until each got its own connection |
+| ADR 0007, ADR 0001 addendum, README, changelog | 0.5 | |
+| two production bugs found while wiring: `complete` bypassed `_preflight`; prod had no streaming upstream | 0.4 | the second returned 500 for every real stream while every test was green |
+| **Phase 3 total** | **~7.5** | estimate 22 |
+
+Two of these hours were spent making tests able to fail. The 20-instance breaker test passed
+against a deliberately broken breaker until each instance got its own Redis connection; the
+worker-death test proved nothing until the kill was a cancellation rather than a caught
+exception. A test that cannot go red is a comment that costs CI time.
+
+The uncomfortable find: production wiring never passed a streaming upstream, so every
+`stream: true` request 500'd in a real deployment, and the entire test suite was green because
+the tests assembled their own pipeline. The lesson went into `tests/test_wiring.py`, which
+inspects the actual `app.wiring` pipeline (streaming upstream present, breaker present, one
+shared client) rather than a hand-built one.

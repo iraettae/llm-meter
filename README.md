@@ -24,10 +24,10 @@ A gateway to OpenAI-compatible LLM providers that answers two questions a plain 
 > decisions overrule the original plan, because checking it against 2026 reality broke it:
 > see [`docs/dependency-audit.md`](docs/dependency-audit.md).
 
-**Status: v0.2.0.** Working and tested end to end, but not finished: the outbox worker, the
-reconciler, the circuit breaker and the full observability stack are later tags. Nothing here
-claims to be production-ready, and every number below was measured against the fake provider in
-this repository, not against a real one.
+**Status: v0.3.0.** The outbox worker, the reconciler and the shared circuit breaker are in.
+What remains is the observability tag: OpenTelemetry traces, the runbook, and the load and
+chaos scenarios. Nothing here claims to be production-ready, and every number below was
+measured against the fake provider in this repository, not against a real one.
 
 ## Why this exists
 
@@ -88,6 +88,11 @@ Every one of these has an ADR with the rejected alternatives.
   sse-starlette: disconnect detection under uvicorn is identical, we relay bytes verbatim, and
   its keep-alive pings would have to be disabled anyway (`ping=0` does not disable them, it
   floods). What that costs is written down.
+- [0007](docs/adr/0007-circuit-breaker-shared-state.md) The circuit breaker's state lives in
+  Redis, shared across instances, and the half-open probe is claimed by exactly one of them
+  through an atomic Lua operation. A per-process breaker sends one probe per instance and the
+  recovery itself knocks the provider back over. Proved with two real gateways in CI, not a
+  paragraph.
 
 ## Limitations
 
@@ -101,8 +106,12 @@ Written before an interviewer gets to write them for us.
 - While Redis is down, the rate limiter genuinely fails open. A sliding window cannot be rebuilt
   from a ledger: the ledger knows about money, not about frequency.
 - There is a window between the Redis reservation and the Postgres `hold`. The process can die
-  inside it. This is not fixed by a distributed transaction; it is fixed by the reconciler, and
-  the tolerated drift will be published here as a number once measured.
+  inside it. This is not fixed by a distributed transaction; it is fixed by the reconciler,
+  which returns an abandoned hold to the tenant after **15 minutes** (the abandon cutoff, above
+  the longest legitimate stream). The tolerated steady-state drift will be published here as a
+  number once it is measured under load, in the observability tag.
+- While Redis is down the circuit breaker fails open: a dead provider is hammered exactly as it
+  would be with no breaker, because the thing that decides is the component we allow to fail.
 - A stream is never retried after the first chunk has been handed to the client.
 - `tiktoken` does not know the encoding of current flagship models, so prompt estimates for them
   are marked `heuristic`, not `tokenizer`.
@@ -135,6 +144,12 @@ The default provider is the fake one in this repository, so no request costs mon
 provider to bill against it. `/metrics` exposes Prometheus metrics; `/readyz` reports
 readiness (hard Postgres, soft Redis).
 
+The `worker` container is the other half. It drains the outbox to release Redis reservations,
+rolls usage up by the hour, reconciles the counters against the ledger every minute, and
+sweeps processed rows after two weeks. The `api` deliberately never settles Redis itself: the
+outbox row it writes in the same transaction as the ledger commit is the instruction, and the
+worker is what carries it out, so a gateway that dies mid-request cannot lose the release.
+
 ## Prior art
 
 Not yet: written before the Prior-art tag, and it will not contain the phrase "nothing like
@@ -157,6 +172,9 @@ The load-bearing ones, each red without its fix and each run against real infras
 | `test_redisops_redis.py::test_settle_twice_releases_once` | `settle.lua` loses its reservation marker |
 | `test_money_units.py::test_cost_identity_is_exact` | any float or division enters the money path |
 | `test_sse_parser.py::test_utf8_codepoint_split_across_chunks` | chunks are decoded separately instead of incrementally |
+| `test_outbox_worker.py::test_worker_killed_midway_drift_converges_to_zero` | the Redis release stops being idempotent (a naked `DECRBY`) |
+| `test_reconciler.py::test_single_tick_across_two_instances` | the `pg_try_advisory_xact_lock` leaves the reconciler |
+| `test_breaker.py::test_only_one_of_many_instances_sends_the_probe` | the probe claim leaves the Lua script |
 
 ## License
 

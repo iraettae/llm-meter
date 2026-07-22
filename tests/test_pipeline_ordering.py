@@ -8,8 +8,10 @@ requests, lives in the integration test once a runtime exists).
 
 import pytest
 
+from llm_meter.breaker import BreakerDecision, CircuitState
 from llm_meter.gateway import (
     BudgetExceededError,
+    CircuitOpenError,
     CompletionRequest,
     GatewayPipeline,
     MaxTokensTooLargeError,
@@ -19,6 +21,7 @@ from llm_meter.gateway import (
     TenantContext,
     UpstreamResult,
 )
+from llm_meter.outbox import parse_settlement
 from llm_meter.pricing import DEFAULT_CATALOG
 from llm_meter.redisops import RateDecision, ReserveResult, SettleResult
 from llm_meter.tokens import ChatMessage, EstimateSource, TokenEstimator
@@ -59,6 +62,8 @@ class SpyBudget:
         self, *, tenant_id: str, request_id: str, limit_pico_usd: int, estimate_pico_usd: int
     ) -> ReserveResult:
         self.reserve_calls += 1
+        if self._order is not None:
+            self._order.append("budget.reserve")
         remaining = limit_pico_usd - estimate_pico_usd if self.allowed else 0
         return ReserveResult(allowed=self.allowed, remaining_pico_usd=remaining)
 
@@ -79,6 +84,9 @@ class SpyLedger:
     def __init__(self, *, order: list[str] | None = None) -> None:
         self.holds: list[int] = []
         self.finalizations: list[dict[str, object]] = []
+        #: What the worker will actually be handed. Checked rather than assumed: the settle
+        #: no longer happens on this path, so this payload IS the settlement.
+        self.payloads: list[dict[str, object]] = []
         self._order = order
 
     async def write_hold(
@@ -108,6 +116,7 @@ class SpyLedger:
         self.finalizations.append(
             {"hold": hold_pico_usd, "actual": actual_pico_usd, "completed": completed}
         )
+        self.payloads.append(outbox_payload)
 
 
 class SpyUpstream:
@@ -162,6 +171,7 @@ def _pipeline(
     budget: SpyBudget | None = None,
     ledger: SpyLedger | None = None,
     upstream: SpyUpstream | None = None,
+    breaker: SpyBreaker | None = None,
 ) -> tuple[GatewayPipeline, SpyRate, SpyBudget, SpyLedger, SpyUpstream]:
     rate = rate or SpyRate()
     budget = budget or SpyBudget()
@@ -174,6 +184,7 @@ def _pipeline(
         budget=budget,
         ledger=ledger,
         upstream=upstream,
+        breaker=breaker,
     )
     return pipeline, rate, budget, ledger, upstream
 
@@ -185,8 +196,13 @@ async def test_happy_path_charges_reported_usage() -> None:
     assert outcome.status_code == 200
     assert upstream.calls == 1
     assert budget.reserve_calls == 1
-    assert budget.settle_calls == 1
+    # The request path reserves and then leaves Redis alone. The release is the worker's job
+    # now, carried by the outbox row below.
+    assert budget.settle_calls == 0
     assert budget.release_calls == 0
+    instruction = parse_settlement(ledger.payloads[0])
+    assert instruction.actual_pico_usd == outcome.actual_pico_usd
+    assert instruction.counts_as_request is True
     # actual from reported usage (100 in, 50 out on gpt-5.4), not the estimate.
     assert outcome.provider_reported_usage is True
     assert outcome.actual_pico_usd > 0
@@ -279,9 +295,14 @@ async def test_provider_failure_refunds_and_charges_zero() -> None:
     assert outcome.actual_pico_usd == 0
     assert upstream.calls == 1
     assert budget.settle_calls == 0
-    assert budget.release_calls == 1  # the hold was returned
+    assert budget.release_calls == 0
     assert ledger.finalizations[0]["completed"] is False
     assert ledger.finalizations[0]["actual"] == 0
+    # The hold comes back through the outbox, and the row says this request never happened,
+    # so it must not appear in the hourly rollup as one that did.
+    instruction = parse_settlement(ledger.payloads[0])
+    assert instruction.actual_pico_usd == 0
+    assert instruction.counts_as_request is False
 
 
 async def test_completed_without_reported_usage_charges_estimate_marked_heuristic() -> None:
@@ -300,11 +321,16 @@ async def test_completed_without_reported_usage_charges_estimate_marked_heuristi
     assert outcome.status_code == 200
     assert outcome.provider_reported_usage is False
     assert outcome.actual_pico_usd == outcome.estimate_pico_usd
-    assert budget.settle_calls == 1
+    assert budget.settle_calls == 0
 
 
-async def test_finalize_runs_before_redis_settle_on_success() -> None:
-    """Postgres is written before Redis is touched: the drift window is Postgres-authoritative.
+async def test_redis_is_not_touched_after_the_provider_call() -> None:
+    """The v0.3.0 guarantee: the request path stops at the ledger.
+
+    Before the worker existed, this path settled Redis itself right after the Postgres write,
+    and a process that died in between lost the release with nothing left to say it should
+    have happened. Now the outbox row written INSIDE the finalize transaction is the whole
+    record of the settlement, and the only Redis call on this path is the reservation.
 
     Both spies append to one shared order log, so the assertion sees the true sequence.
     """
@@ -312,4 +338,76 @@ async def test_finalize_runs_before_redis_settle_on_success() -> None:
     pipeline, _, _, _, _ = _pipeline(budget=SpyBudget(order=order), ledger=SpyLedger(order=order))
     await pipeline.complete(tenant=_tenant(), request=_request())
 
-    assert order == ["ledger.finalize", "budget.settle"]
+    assert order == ["budget.reserve", "ledger.finalize"]
+
+
+class SpyBreaker:
+    """Records what the pipeline told it, and answers what the test told it to answer."""
+
+    def __init__(self, *, allowed: bool = True) -> None:
+        self.allowed = allowed
+        self.checks = 0
+        self.successes = 0
+        self.failures = 0
+
+    async def check(self, *, model: str) -> BreakerDecision:
+        self.checks += 1
+        return BreakerDecision(
+            allowed=self.allowed,
+            state=CircuitState.closed if self.allowed else CircuitState.open,
+        )
+
+    async def record_success(self, *, model: str) -> None:
+        self.successes += 1
+
+    async def record_failure(self, *, model: str) -> None:
+        self.failures += 1
+
+
+async def test_open_circuit_refuses_before_reserving_anything() -> None:
+    """An open breaker sheds load, and shedding load means spending nothing to do it.
+
+    The point is not just the 503. It is that a provider outage does not turn into a flood of
+    Redis reservations and Postgres holds that all have to be undone: during an incident that
+    amplification is exactly what the breaker exists to prevent.
+    """
+    breaker = SpyBreaker(allowed=False)
+    pipeline, _, budget, ledger, upstream = _pipeline(breaker=breaker)
+
+    with pytest.raises(CircuitOpenError) as exc:
+        await pipeline.complete(tenant=_tenant(), request=_request())
+
+    assert exc.value.status_code == 503
+    assert breaker.checks == 1
+    assert upstream.calls == 0
+    assert budget.reserve_calls == 0  # nothing reserved
+    assert ledger.holds == []  # nothing written
+    assert ledger.finalizations == []  # and so nothing to undo
+
+
+async def test_the_breaker_hears_about_the_provider_and_only_the_provider() -> None:
+    breaker = SpyBreaker()
+    pipeline, _, _, _, _ = _pipeline(breaker=breaker)
+    await pipeline.complete(tenant=_tenant(), request=_request())
+    assert (breaker.successes, breaker.failures) == (1, 0)
+
+    failure = UpstreamResult(
+        status_code=503,
+        body={"error": "upstream down"},
+        prompt_tokens=None,
+        completion_tokens=None,
+        cached_tokens=0,
+    )
+    breaker = SpyBreaker()
+    pipeline, _, _, _, _ = _pipeline(upstream=SpyUpstream(failure), breaker=breaker)
+    await pipeline.complete(tenant=_tenant(), request=_request())
+    assert (breaker.successes, breaker.failures) == (0, 1)
+
+    # A rejection of OURS never reaches the breaker: a tenant out of budget says nothing
+    # about the provider's health, and a breaker that learned from it would take the provider
+    # away from every other tenant.
+    breaker = SpyBreaker()
+    pipeline, _, _, _, _ = _pipeline(budget=SpyBudget(allowed=False), breaker=breaker)
+    with pytest.raises(BudgetExceededError):
+        await pipeline.complete(tenant=_tenant(), request=_request())
+    assert (breaker.successes, breaker.failures) == (0, 0)

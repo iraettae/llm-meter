@@ -18,7 +18,14 @@ from importlib import resources
 
 from redis.asyncio import Redis
 
-__all__ = ["BudgetGate", "RateDecision", "RateLimiter", "ReserveResult", "SettleResult"]
+__all__ = [
+    "BudgetGate",
+    "BudgetSnapshot",
+    "RateDecision",
+    "RateLimiter",
+    "ReserveResult",
+    "SettleResult",
+]
 
 
 def _load_script(name: str) -> str:
@@ -65,6 +72,14 @@ class SettleResult:
 
 
 @dataclass(frozen=True, slots=True)
+class BudgetSnapshot:
+    """Both counters as Redis has them right now, for the reconciler to compare."""
+
+    used_pico_usd: int
+    reserved_pico_usd: int
+
+
+@dataclass(frozen=True, slots=True)
 class RateDecision:
     allowed: bool
     #: Advisory, not a guarantee: when the weighted window is estimated to admit the
@@ -80,8 +95,10 @@ class BudgetGate:
     """
 
     def __init__(self, redis: Redis) -> None:
+        self._redis = redis
         self._reserve = redis.register_script(_load_script("reserve.lua"))
         self._settle = redis.register_script(_load_script("settle.lua"))
+        self._reconcile = redis.register_script(_load_script("reconcile.lua"))
 
     async def reserve(
         self,
@@ -118,6 +135,24 @@ class BudgetGate:
     async def release(self, *, tenant_id: str, request_id: str) -> SettleResult:
         """A failed request: the hold comes back, nothing was spent."""
         return await self.settle(tenant_id=tenant_id, request_id=request_id, actual_cost_pico_usd=0)
+
+    async def snapshot(self, *, tenant_id: str) -> BudgetSnapshot:
+        """Both counters in one round trip. MGET and not two GETs: the pair is compared
+        against a single Postgres snapshot, so reading them a millisecond apart would build
+        the comparison out of two different moments."""
+        used, reserved = await self._redis.mget(
+            budget_used_key(tenant_id), budget_reserved_key(tenant_id)
+        )
+        return BudgetSnapshot(used_pico_usd=int(used or 0), reserved_pico_usd=int(reserved or 0))
+
+    async def apply_correction(
+        self, *, tenant_id: str, used_delta_pico_usd: int, reserved_delta_pico_usd: int
+    ) -> None:
+        """The reconciler's repair. See `reconcile.lua` for why this is a delta."""
+        await self._reconcile(
+            keys=[budget_used_key(tenant_id), budget_reserved_key(tenant_id)],
+            args=[used_delta_pico_usd, reserved_delta_pico_usd],
+        )
 
 
 class RateLimiter:

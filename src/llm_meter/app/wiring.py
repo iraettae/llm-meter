@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from llm_meter.app.http import ReadinessResult, create_app
 from llm_meter.auth import Authenticator
 from llm_meter.auth.postgres_lookup import PostgresApiKeyLookup
+from llm_meter.breaker import BreakerConfig, CircuitBreaker
 from llm_meter.budget import DegradingBudgetGate
 from llm_meter.config import get_settings
 from llm_meter.gateway import GatewayPipeline, HttpxUpstream, build_upstream_client
@@ -52,13 +53,33 @@ _budget = DegradingBudgetGate(
     max_concurrency=_settings.degraded_budget_max_concurrency,
 )
 
+_upstream = HttpxUpstream(_http)
+
 _pipeline = GatewayPipeline(
     catalog=DEFAULT_CATALOG,
     estimator=TokenEstimator(TiktokenProvider()),
     rate_limiter=RateLimiter(_redis),
     budget=_budget,
     ledger=PostgresLedger(_sessionmaker),
-    upstream=HttpxUpstream(_http),
+    upstream=_upstream,
+    # The same adapter for both, because it is the same client and the same connection pool.
+    # Passing it twice rather than defaulting the streaming one is deliberate: the pipeline
+    # refuses to stream without it, and a v0.2.0 build shipped with this argument missing.
+    # Every stream returned a 500 in production while the whole test suite stayed green,
+    # because the tests assembled their own pipeline. `test_compose_stack.py` now drives a
+    # stream through THIS module so the omission cannot come back.
+    streaming_upstream=_upstream,
+    breaker=CircuitBreaker(
+        _redis,
+        config=BreakerConfig(
+            failure_threshold=_settings.breaker_failure_threshold,
+            window_seconds=_settings.breaker_window_seconds,
+            cooldown_seconds=_settings.breaker_cooldown_seconds,
+            probe_ttl_seconds=_settings.breaker_probe_ttl_seconds,
+        ),
+        metrics=_metrics,
+    ),
+    breaker_cooldown_hint_seconds=_settings.breaker_cooldown_seconds,
     metrics=_metrics,
 )
 _authenticator = Authenticator(hasher=PasswordHasher(), lookup=PostgresApiKeyLookup(_sessionmaker))

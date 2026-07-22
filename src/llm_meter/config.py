@@ -56,6 +56,15 @@ class Settings(BaseSettings):
     #: Hard ceiling on the derived default_max_tokens, however cheap the model is.
     default_max_tokens_ceiling: int = Field(default=1024, gt=0)
 
+    # --- circuit breaker ---------------------------------------------------
+    # Shared across instances in Redis; a trip on one protects the rest. Defaults chosen
+    # against this project's own numbers (see BreakerConfig), overridable so the two-instance
+    # CI job can use a short cooldown without waiting fifteen real seconds.
+    breaker_failure_threshold: int = Field(default=5, gt=0)
+    breaker_window_seconds: int = Field(default=10, gt=0)
+    breaker_cooldown_seconds: int = Field(default=15, gt=0)
+    breaker_probe_ttl_seconds: int = Field(default=5, gt=0)
+
     # --- observability -----------------------------------------------------
     log_level: str = "INFO"
     log_json: bool = True

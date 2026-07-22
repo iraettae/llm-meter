@@ -68,12 +68,36 @@ services:
       LLM_METER_UPSTREAM_BASE_URL: http://fake-upstream:9000/v1
     ports:
       - "8000:8000"
+    healthcheck:
+      # /healthz answers only once uvicorn is up, and uvicorn starts only after the migration
+      # in the command above, so a healthy api means the schema exists. That is what lets a
+      # second instance wait for the migration without racing it.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')\""]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       fake-upstream:
+        condition: service_healthy
+
+  # The other half of the gateway (ADR 0001). Drains the outbox to release Redis reservations,
+  # rolls usage up by the hour, reconciles the counters against the ledger, and sweeps old
+  # rows. Without it `reserved` in Redis would only ever grow and the budget would wedge; the
+  # api deliberately does not settle Redis itself. Waits for the api so the schema exists.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "llm_meter.worker"]
+    environment:
+      LLM_METER_DATABASE_URL: postgresql+asyncpg://llm_meter:llm_meter@postgres:5432/llm_meter
+      LLM_METER_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      api:
         condition: service_healthy
 
 volumes:

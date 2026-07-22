@@ -13,7 +13,7 @@ Naming follows a few rules that are easy to get wrong and expensive to change on
 The full runbook-driven metric set is the observability release; this is the v0.1.0 core.
 """
 
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
+from prometheus_client import CollectorRegistry, Counter, Enum, Gauge, Histogram
 
 __all__ = ["Metrics"]
 
@@ -54,6 +54,36 @@ class Metrics:
             "1 while a soft dependency (Redis) is unavailable and the gateway is degraded.",
             registry=registry,
         )
+        self.outbox_rows = Counter(
+            "llm_meter_outbox_rows_total",
+            "Outbox rows leaving the queue, by what happened to them.",
+            ["outcome"],
+            registry=registry,
+        )
+        # Signed on purpose. The sign is the whole diagnosis: positive means Redis believes
+        # more is spent than the ledger does, so tenants are being denied money they have;
+        # negative means they are being allowed money they do not. An absolute value would
+        # merge two opposite incidents into one indistinguishable number.
+        self.budget_drift_pico_usd = Gauge(
+            "llm_meter_budget_drift_pico_usd",
+            "Redis counters minus the ledger, pico_usd, worst tenant of the last tick.",
+            registry=registry,
+        )
+        self.reconcile_repairs = Counter(
+            "llm_meter_reconcile_repairs_total",
+            "Corrections the reconciler had to apply. Should be flat; a slope is an incident.",
+            registry=registry,
+        )
+        # A stateset, not 0/1/2. A number would need a legend to read, would invite averaging
+        # (the mean of "closed" and "open" is nothing), and would break the moment a state was
+        # inserted in the middle.
+        self.circuit_state = Enum(
+            "llm_meter_circuit_state",
+            "Circuit breaker state per provider and model.",
+            ["model"],
+            states=["closed", "open", "half_open"],
+            registry=registry,
+        )
 
     def record_outcome(self, outcome: str) -> None:
         self.requests.labels(outcome=outcome).inc()
@@ -67,3 +97,21 @@ class Metrics:
 
     def set_degraded(self, *, degraded: bool) -> None:
         self.degraded_mode.set(1 if degraded else 0)
+
+    def record_outbox_processed(self, *, replayed: bool) -> None:
+        """`replayed` means an earlier attempt had already done the Redis half and died before
+        it could say so. A steady trickle is healthy at-least-once; a flood means the worker is
+        dying between its two side effects."""
+        self.outbox_rows.labels(outcome="replayed" if replayed else "processed").inc()
+
+    def record_outbox_failed(self, *, dead: bool) -> None:
+        self.outbox_rows.labels(outcome="dead" if dead else "retried").inc()
+
+    def set_budget_drift(self, drift_pico_usd: int) -> None:
+        self.budget_drift_pico_usd.set(drift_pico_usd)
+
+    def record_reconcile_repair(self) -> None:
+        self.reconcile_repairs.inc()
+
+    def set_circuit_state(self, *, model: str, state: str) -> None:
+        self.circuit_state.labels(model=model).state(state)

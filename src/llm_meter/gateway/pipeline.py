@@ -10,14 +10,17 @@ test_pipeline_ordering.py with a spy that records whether it was called:
   - refund on failure: a provider error releases the reservation and settles zero, so a
     failed call costs the tenant nothing.
 
-Settlement timing, stated because it changes at v0.3.0. The design has the worker release the
-Redis reservation from the outbox (ADR 0001). Until that worker exists, there is nothing to
-drain the outbox, so `reserved` would grow forever and the budget would wedge after a few
-requests. So for v0.1.0 the API settles Redis synchronously here, right after writing the
-authoritative Postgres finalize. When the worker lands, this synchronous settle moves to it
-and the API stops doing it; the outbox row written here is already what the worker will read.
-Postgres-first, then Redis: a crash in between leaves the truth in Postgres and a stale Redis
-counter, which is the declared drift the reconciler fixes.
+  - the provider is never called when the breaker says it is down, and the breaker is
+    consulted before any money moves, so shedding load costs one Redis call rather than a
+    reservation and a hold that both have to be undone.
+
+Settlement timing. The API does NOT touch the Redis counter after the call. It writes the
+ledger rows and the outbox row in one transaction and stops there; the worker reads that row
+and releases the reservation (ADR 0001). The alternative, settling inline, is faster and loses
+the release whenever the process dies in the gap between the two calls, which is the exact
+hole the outbox exists to close. The cost is that `reserved` is briefly high while the worker
+catches up, and the reconciler knows the difference between "the worker is behind" and "the
+money is lost": see `llm_meter.worker.reconciler`.
 """
 
 import time
@@ -27,12 +30,14 @@ from dataclasses import dataclass
 
 from llm_meter.gateway.errors import (
     BudgetExceededError,
+    CircuitOpenError,
     MaxTokensTooLargeError,
     MissingScopeError,
     ModelNotPricedError,
     RateLimitError,
 )
 from llm_meter.gateway.ports import (
+    BreakerPort,
     BudgetPort,
     LedgerPort,
     RateLimiterPort,
@@ -42,6 +47,7 @@ from llm_meter.gateway.ports import (
 )
 from llm_meter.money import PicoUsd
 from llm_meter.observability import Metrics
+from llm_meter.outbox import settlement_payload
 from llm_meter.pricing import Catalog, Usage
 from llm_meter.streaming import StreamRelay, StreamUsage
 from llm_meter.tokens import ChatMessage, EstimateSource, TokenEstimate, TokenEstimator
@@ -111,6 +117,8 @@ class GatewayPipeline:
         upstream: UpstreamPort,
         metrics: Metrics | None = None,
         streaming_upstream: StreamingUpstream | None = None,
+        breaker: BreakerPort | None = None,
+        breaker_cooldown_hint_seconds: int = 15,
     ) -> None:
         self._catalog = catalog
         self._estimator = estimator
@@ -121,6 +129,13 @@ class GatewayPipeline:
         self._metrics = metrics
         #: Optional so a test double for the non-streaming path need not implement SSE.
         self._streaming_upstream = streaming_upstream
+        #: Optional so the offline ordering tests can run a pipeline with no breaker at all
+        #: and prove that nothing else depends on it.
+        self._breaker = breaker
+        #: Advisory only: what the client is told to wait. The breaker's real cooldown lives
+        #: in Redis and this is a hint for a Retry-After header, so a wrong value delays a
+        #: client rather than corrupting a decision.
+        self._breaker_cooldown_hint = breaker_cooldown_hint_seconds
 
     async def _preflight(
         self, *, tenant: TenantContext, request: CompletionRequest
@@ -157,6 +172,29 @@ class GatewayPipeline:
         if not decision.allowed:
             raise RateLimitError("rate limit exceeded", retry_after_ms=decision.retry_after_ms)
 
+        # The breaker sits HERE, and the position is a trade-off with two wrong answers.
+        #
+        # Later (right before the provider call, which is where the original plan put it) is
+        # tempting because a claimed half-open probe would then always turn into a real call.
+        # But during a provider outage every rejected request would first reserve budget in
+        # Redis and write a hold in Postgres, only to refund it: three storage round trips to
+        # say "the provider is down", multiplied by the traffic of an incident. The breaker
+        # exists to shed load, and that version amplifies it.
+        #
+        # Earlier (before the rate limit) would let a tenant over their limit consume the one
+        # half-open probe.
+        #
+        # Here, the cost is that a probe claimed by a request which then fails the budget
+        # check is wasted. That costs one probe, the claim expires on its TTL, and the next
+        # cooldown tries again. Bounded and self-healing, unlike the load amplification.
+        if self._breaker is not None:
+            breaker = await self._breaker.check(model=request.model)
+            if not breaker.allowed:
+                raise CircuitOpenError(
+                    f"provider circuit is open for {request.model!r}",
+                    retry_after_seconds=self._breaker_cooldown_hint,
+                )
+
         reservation = await self._budget.reserve(
             tenant_id=tenant.tenant_id,
             request_id=request.request_id,
@@ -181,54 +219,7 @@ class GatewayPipeline:
     async def complete(
         self, *, tenant: TenantContext, request: CompletionRequest
     ) -> CompletionOutcome:
-        # --- everything up to here can reject WITHOUT reserving budget or calling upstream ---
-        if _INVOKE_SCOPE not in tenant.scopes:
-            raise MissingScopeError(f"this key lacks the {_INVOKE_SCOPE!r} scope")
-
-        if request.model not in self._catalog:
-            # No price means no honest pre-flight cost. Reject rather than guess.
-            raise ModelNotPricedError(f"no price for model {request.model!r}")
-
-        max_out = self._resolve_max_tokens(tenant, request)
-
-        estimate = self._estimator.estimate_prompt(request.model, request.messages)
-        # Pessimistic reserve: prompt at input price plus the full output budget at output
-        # price, no cache assumed. The refund at finalize returns whatever was not used.
-        estimate_cost = self._catalog.cost_of(
-            request.model,
-            Usage(input_tokens=estimate.tokens, output_tokens=max_out, cached_input_tokens=0),
-        )
-
-        decision = await self._rate.check(
-            tenant_id=tenant.tenant_id,
-            rps_max=tenant.rate_limit_rps,
-            tokens_per_minute_max=tenant.rate_limit_tokens_per_minute,
-            token_cost=estimate.tokens + max_out,
-        )
-        if not decision.allowed:
-            raise RateLimitError("rate limit exceeded", retry_after_ms=decision.retry_after_ms)
-
-        reservation = await self._budget.reserve(
-            tenant_id=tenant.tenant_id,
-            request_id=request.request_id,
-            limit_pico_usd=tenant.budget_limit_pico_usd,
-            estimate_pico_usd=estimate_cost,
-        )
-        if not reservation.allowed:
-            # 402 BEFORE the provider is called. The upstream client is not touched below
-            # unless this passed.
-            raise BudgetExceededError(
-                "insufficient budget", remaining_pico_usd=reservation.remaining_pico_usd
-            )
-
-        # --- money is now committed to; from here every path must finalize the ledger ---
-        await self._ledger.write_hold(
-            request_id=request.request_id,
-            tenant_id=tenant.tenant_id,
-            estimate_pico_usd=estimate_cost,
-            model=request.model,
-            estimate_source=estimate.source,
-        )
+        max_out, estimate, estimate_cost = await self._preflight(tenant=tenant, request=request)
 
         started = time.perf_counter()
         result = await self._upstream.complete(
@@ -240,10 +231,15 @@ class GatewayPipeline:
             self._metrics.observe_provider_latency(
                 model=request.model, seconds=time.perf_counter() - started
             )
+        await self._report_to_breaker(model=request.model, ok=result.ok)
 
         actual_cost, reported = self._actual_cost(request.model, result, estimate_cost)
         completed = result.ok
 
+        # The Redis counter is NOT touched here. The outbox row written inside this
+        # transaction is the instruction to release the reservation, and the worker carries
+        # it out. Doing it inline would be faster and would lose the release whenever the
+        # process died between the two calls, which is the exact hole the outbox closes.
         await self._ledger.finalize(
             request_id=request.request_id,
             tenant_id=tenant.tenant_id,
@@ -251,24 +247,17 @@ class GatewayPipeline:
             actual_pico_usd=actual_cost if completed else 0,
             model=request.model,
             completed=completed,
-            outbox_payload={
-                "request_id": request.request_id,
-                "tenant_id": tenant.tenant_id,
-                "actual_pico_usd": actual_cost if completed else 0,
-                "model": request.model,
-            },
-        )
-
-        # Redis settle AFTER the authoritative Postgres write (see module docstring). Moves to
-        # the worker at v0.3.0.
-        if completed:
-            await self._budget.settle(
-                tenant_id=tenant.tenant_id,
+            outbox_payload=settlement_payload(
                 request_id=request.request_id,
-                actual_cost_pico_usd=actual_cost,
-            )
-        else:
-            await self._budget.release(tenant_id=tenant.tenant_id, request_id=request.request_id)
+                tenant_id=tenant.tenant_id,
+                model=request.model,
+                actual_pico_usd=actual_cost if completed else 0,
+                prompt_tokens=result.prompt_tokens if completed else 0,
+                completion_tokens=result.completion_tokens if completed else 0,
+                cached_tokens=result.cached_tokens if completed else 0,
+                counts_as_request=completed,
+            ),
+        )
 
         if self._metrics is not None:
             self._metrics.record_outcome("allowed" if completed else "provider_error")
@@ -310,6 +299,12 @@ class GatewayPipeline:
                 max_tokens=max_out,
             )
         )
+
+        # The breaker learns from the response STATUS, which httpx gives us before the body.
+        # Not from whether the stream later completed: a stream cut half way through is a
+        # client or a network event as often as a provider one, and tripping the circuit on it
+        # would take a healthy provider offline every time somebody closed a tab.
+        await self._report_to_breaker(model=request.model, ok=upstream.ok)
 
         if not upstream.ok:
             # The provider refused before a single token. Charge nothing, release everything,
@@ -365,22 +360,18 @@ class GatewayPipeline:
             actual_pico_usd=actual,
             model=request.model,
             completed=charged,
-            outbox_payload={
-                "request_id": request.request_id,
-                "tenant_id": tenant.tenant_id,
-                "actual_pico_usd": actual,
-                "model": request.model,
-                "stream": True,
-            },
-        )
-        if charged:
-            await self._budget.settle(
-                tenant_id=tenant.tenant_id,
+            outbox_payload=settlement_payload(
                 request_id=request.request_id,
-                actual_cost_pico_usd=actual,
-            )
-        else:
-            await self._budget.release(tenant_id=tenant.tenant_id, request_id=request.request_id)
+                tenant_id=tenant.tenant_id,
+                model=request.model,
+                actual_pico_usd=actual,
+                prompt_tokens=usage.prompt_tokens if usage is not None else 0,
+                completion_tokens=usage.completion_tokens if usage is not None else 0,
+                cached_tokens=usage.cached_tokens if usage is not None else 0,
+                counts_as_request=charged,
+                stream=True,
+            ),
+        )
 
         if self._metrics is not None and usage is not None:
             self._metrics.record_outcome("allowed" if usage.completed else "client_disconnect")
@@ -399,6 +390,21 @@ class GatewayPipeline:
                 f"limit {tenant.default_max_tokens}"
             )
         return request.requested_max_tokens
+
+    async def _report_to_breaker(self, *, model: str, ok: bool) -> None:
+        """Tell the breaker how the provider behaved.
+
+        Only the provider's own health counts. A 402 or a 429 from us never reaches here, and
+        neither does a 400 from the provider: a breaker that trips on the caller's bad
+        requests would take the provider away from everyone else because one tenant sent
+        malformed JSON.
+        """
+        if self._breaker is None:
+            return
+        if ok:
+            await self._breaker.record_success(model=model)
+        else:
+            await self._breaker.record_failure(model=model)
 
     def _actual_cost(
         self, model: str, result: UpstreamResult, estimate_cost: PicoUsd

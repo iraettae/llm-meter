@@ -157,3 +157,50 @@ async def test_health(client: httpx.AsyncClient) -> None:
     resp = await client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
+
+
+async def test_admin_default_failure_applies_without_a_header(client: httpx.AsyncClient) -> None:
+    """The control surface the gateway needs: it does not forward client headers upstream, so
+    a failure has to be settable out of band. Setting it makes every completion fail."""
+    set_resp = await client.post("/admin/failure", json={"status": 503})
+    assert set_resp.status_code == 200
+
+    resp = await client.post("/v1/chat/completions", json=_body())
+    assert resp.status_code == 503
+
+
+async def test_admin_counts_every_request_that_reached_the_provider(
+    client: httpx.AsyncClient,
+) -> None:
+    """The hit counter counts arrivals, not successes: an injected 503 still means a request
+    reached the provider and would have cost a real connection, which is what the breaker
+    job measures."""
+    await client.post("/admin/failure", json={"status": 503})  # also zeroes the counter
+
+    for _ in range(3):
+        await client.post("/v1/chat/completions", json=_body())
+
+    stats = (await client.get("/admin/stats")).json()
+    assert stats["hits"] == 3
+    assert stats["default_status"] == 503
+
+
+async def test_a_per_request_header_still_overrides_the_admin_default(
+    client: httpx.AsyncClient,
+) -> None:
+    """The header-driven tests must keep working with a default set: a request that asks for a
+    specific status gets it, default or no default."""
+    await client.post("/admin/failure", json={"status": 503})
+
+    resp = await client.post("/v1/chat/completions", json=_body(), headers={"x-fake-status": "429"})
+    assert resp.status_code == 429
+
+
+async def test_setting_the_default_back_to_200_restores_success(
+    client: httpx.AsyncClient,
+) -> None:
+    await client.post("/admin/failure", json={"status": 503})
+    assert (await client.post("/v1/chat/completions", json=_body())).status_code == 503
+
+    await client.post("/admin/failure", json={"status": 200})
+    assert (await client.post("/v1/chat/completions", json=_body())).status_code == 200

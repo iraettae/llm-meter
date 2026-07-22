@@ -67,16 +67,32 @@ def upgrade_sql() -> str:
         ("ledger id is monotonic", "GENERATED ALWAYS AS IDENTITY"),
         # Scopes are constrained in the database, not just validated in code.
         ("api key scopes are closed-world", "ck_api_keys_scopes_known"),
+        # 0002: the reconciler joins the ledger to the outbox on request_id, not on a JSONB
+        # expression that would sequential-scan.
+        ("outbox has a request_id column", "ADD COLUMN request_id UUID"),
+        # ...backfilled from the payload for rows written before the column existed.
+        ("old rows are backfilled", "SET request_id = (payload->>'request_id')::uuid"),
+        # ...and the index the join uses is partial on NOT NULL.
+        ("request_id index is partial", "WHERE request_id IS NOT NULL"),
     ],
 )
 def test_upgrade_contains_the_load_bearing_ddl(upgrade_sql: str, guarantee: str, ddl: str) -> None:
     assert ddl in upgrade_sql, f"missing from migration: {guarantee}"
 
 
+def test_the_request_id_index_is_built_without_locking_the_queue() -> None:
+    """CONCURRENTLY, because the outbox is on the request path: a plain CREATE INDEX takes a
+    lock that blocks every completed request for the length of the build. That it renders at
+    all also proves the autocommit_block did its job, since CONCURRENTLY cannot run in a
+    transaction."""
+    assert "CREATE INDEX CONCURRENTLY" in _render("0001:0002")
+
+
 def test_migration_is_reversible() -> None:
     """`downgrade` must drop everything `upgrade` created, triggers and function included."""
     sql = _render_downgrade("head:base")
     for ddl in [
+        "DROP INDEX CONCURRENTLY",  # 0002's request_id index comes off first
         "DROP TABLE outbox",
         "DROP TABLE usage_rollup_hourly",
         "DROP TABLE request_log",

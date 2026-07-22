@@ -9,6 +9,7 @@ completions, a single choice, non-stream and SSE. No tools, no images.
 """
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import anyio
@@ -126,12 +127,52 @@ def _sse(chunk: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(enriched, separators=(',', ':'))}\n\n".encode()
 
 
+class AdminFailure(BaseModel):
+    status: int = 200
+
+
+class AdminStats(BaseModel):
+    hits: int
+    default_status: int
+
+
+class _AdminState:
+    """A default failure and a hit counter, for tests that cannot send per-request headers.
+
+    The gateway does not forward client headers upstream, so the header-driven failure
+    injection is unreachable from behind it. An end-to-end test (the two-instance breaker job)
+    needs to make the provider fail anyway, and to count how many requests actually reached it.
+    This is that control surface, and nothing on the request path reads it unless a test set
+    it: `default_status` starts at 200.
+    """
+
+    def __init__(self) -> None:
+        self.default_status = 200
+        #: Every request that reached generation, i.e. was not short-circuited by a failure
+        #: BEFORE the provider would have done work. This is what "the provider was hit"
+        #: means, and it is the number the breaker job asserts is exactly one during half-open.
+        self.hits = 0
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="fake-upstream", docs_url=None, redoc_url=None)
+    admin = _AdminState()
 
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post("/admin/failure")
+    async def set_failure(body: AdminFailure) -> AdminStats:
+        """Set the default status every completion returns, and reset the hit counter. Not an
+        OpenAI endpoint; a test-only control surface that a real provider would not have."""
+        admin.default_status = body.status
+        admin.hits = 0
+        return AdminStats(hits=admin.hits, default_status=admin.default_status)
+
+    @app.get("/admin/stats")
+    async def stats() -> AdminStats:
+        return AdminStats(hits=admin.hits, default_status=admin.default_status)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(req: ChatCompletionRequest, request: Request) -> Response:
@@ -139,6 +180,16 @@ def create_app() -> FastAPI:
             spec = FailureSpec.from_headers(request.headers)
         except FailureError as exc:
             return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
+
+        # A per-request header wins over the admin default, so the header-driven tests are
+        # unaffected. Only when no header asked for a status does the default apply.
+        if spec.status == 200 and admin.default_status != 200:
+            spec = replace(spec, status=admin.default_status)
+
+        # Counted before the failure branch: an injected 503 still means a request reached the
+        # provider and would have cost a real connection. This is the number the breaker
+        # depends on, so it counts arrivals, not successes.
+        admin.hits += 1
 
         if spec.latency_ms:
             await anyio.sleep(spec.latency_ms / 1000)

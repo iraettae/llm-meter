@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from llm_meter.auth import Authenticator
 from llm_meter.gateway import (
+    CircuitOpenError,
     CompletionRequest,
     GatewayError,
     GatewayPipeline,
@@ -91,6 +92,11 @@ def create_app(
         if isinstance(exc, RateLimitError):
             # Retry-After is seconds per the HTTP spec; round up so it never says 0.
             headers["Retry-After"] = str(-(-exc.retry_after_ms // 1000))
+        if isinstance(exc, CircuitOpenError):
+            # The cooldown, so a well-behaved client comes back roughly when the circuit is
+            # due to try a probe rather than immediately, which is what turns a shed load into
+            # a shed load rather than a retry storm.
+            headers["Retry-After"] = str(exc.retry_after_seconds)
         return JSONResponse(status_code=exc.status_code, content=exc.as_body(), headers=headers)
 
     @app.get("/healthz")
