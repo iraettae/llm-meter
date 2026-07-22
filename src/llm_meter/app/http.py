@@ -16,8 +16,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
+from fastapi.responses import JSONResponse, StreamingResponse
+from prometheus_client import CollectorRegistry
+from prometheus_client.exposition import choose_encoder
 from pydantic import BaseModel, Field
 
 from llm_meter.auth import Authenticator
@@ -114,8 +115,15 @@ def create_app(
         return JSONResponse(status_code=status, content=body, headers=headers)
 
     @app.get("/metrics")
-    async def metrics_endpoint() -> Response:
-        return PlainTextResponse(generate_latest(registry).decode(), media_type=CONTENT_TYPE_LATEST)
+    async def metrics_endpoint(request: Request) -> Response:
+        # Content-negotiated, and that is load-bearing, not politeness. Exemplars (the p99 to
+        # trace_id link) exist ONLY in the OpenMetrics exposition; the plain-text generator
+        # drops them silently. Prometheus sends `Accept: application/openmetrics-text` on
+        # scrape, so `choose_encoder` hands it the exemplar-carrying format, while a bare curl
+        # still gets readable plain text. Emitting plain text unconditionally, as this endpoint
+        # did before v0.4.0, made every exemplar a no-op at exposition.
+        generator, content_type = choose_encoder(request.headers.get("Accept", ""))
+        return Response(generator(registry), media_type=content_type)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(body: _ChatCompletionBody, request: Request) -> Response:

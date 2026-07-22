@@ -101,8 +101,23 @@ class Metrics:
         self.cost_estimated_pico_usd.labels(model=model).inc(estimated_pico_usd)
         self.cost_reported_pico_usd.labels(model=model).inc(reported_pico_usd)
 
-    def observe_provider_latency(self, *, model: str, seconds: float) -> None:
-        self.provider_latency_seconds.labels(model=model).observe(seconds)
+    def observe_provider_latency(
+        self, *, model: str, seconds: float, trace_id: str | None = None
+    ) -> None:
+        """Record the provider call, optionally with an exemplar linking this bucket to the
+        trace of the exact request behind it.
+
+        The exemplar rides only on a histogram bucket (a gauge or an Enum cannot carry one),
+        which is why the p99-to-trace jump lives on THIS metric and not on any of the gauges.
+        `{"trace_id": <32 hex>}` is 40 of the 128 runes prometheus-client sums over an
+        exemplar, so it never trips the limit that would raise inside the request path. A None
+        trace_id (no active span) records the observation without an exemplar.
+        """
+        bucket = self.provider_latency_seconds.labels(model=model)
+        if trace_id is None:
+            bucket.observe(seconds)
+        else:
+            bucket.observe(seconds, exemplar={"trace_id": trace_id})
 
     def set_degraded(self, *, degraded: bool) -> None:
         self.degraded_mode.set(1 if degraded else 0)

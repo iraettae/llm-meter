@@ -37,6 +37,25 @@ dependencies = [
     "structlog>=26.1,<27",
     "prometheus-client>=0.25,<0.26",
     "anyio>=4.14,<5",
+    # OpenTelemetry. The core train (api/sdk/exporter) is hard-coupled at 1.44.0 and the
+    # instrumentation train at 0.65b0; mixing trains fails to resolve. The b0 in the lower
+    # bound is load-bearing: ">=0.65" (no b0) does not match the "0.65b0" pre-release, which is
+    # the only release line the OTel instrumentation packages ship on.
+    "opentelemetry-api>=1.44,<1.45",
+    "opentelemetry-sdk>=1.44,<1.45",
+    # OTLP over HTTP/protobuf, not gRPC: it pulls requests + protobuf, no grpcio C-extension,
+    # and the in-compose collector listens on both anyway. Exports to the collector on :4318.
+    "opentelemetry-exporter-otlp-proto-http>=1.44,<1.45",
+    "opentelemetry-instrumentation-fastapi>=0.65b0,<0.66",
+    # This is the package that declares sqlalchemy<2.1.0 and raises DependencyConflict at
+    # instrument() time (not install time) against 2.1: it is the sole reason sqlalchemy is
+    # pinned <2.1 above. See docs/dependency-audit.md.
+    "opentelemetry-instrumentation-sqlalchemy>=0.65b0,<0.66",
+    "opentelemetry-instrumentation-redis>=0.65b0,<0.66",
+    # Deliberately WITHOUT the [instruments-any] extra: that extra drags httpx2 + httpcore2 +
+    # truststore in alongside the frozen httpx 0.28.1. The bare package covers httpx at runtime.
+    "opentelemetry-instrumentation-httpx>=0.65b0,<0.66",
+    "opentelemetry-instrumentation-asyncpg>=0.65b0,<0.66",
 ]
 
 [project.urls]

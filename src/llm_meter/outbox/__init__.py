@@ -49,6 +49,11 @@ class SettlementInstruction:
     #: land in the hourly rollup as a request that happened.
     counts_as_request: bool
     stream: bool
+    #: The originating request's W3C traceparent, so the worker can LINK its settlement span
+    #: back to the request trace (ADR: a link, not a parent, because the settlement outlives
+    #: the request). None for a row written outside a trace, or by an api before this field
+    #: existed: the worker then draws an honest unlinked span rather than crashing.
+    traceparent: str | None
 
 
 def settlement_payload(
@@ -62,10 +67,16 @@ def settlement_payload(
     cached_tokens: int,
     counts_as_request: bool,
     stream: bool = False,
+    traceparent: str | None = None,
 ) -> dict[str, object]:
     """Build the row. `None` token counts become zero: the provider reported nothing, and a
     rollup of "requests: 1, tokens: 0" is honest, while a rollup built from our own estimate
-    would quietly turn a guess into a stored fact."""
+    would quietly turn a guess into a stored fact.
+
+    `traceparent` is optional and defaults to None, so adding it did not bump PAYLOAD_VERSION:
+    an older worker reads the field as absent and simply does not link. It is the one field a
+    row can honestly lack.
+    """
     return {
         "v": PAYLOAD_VERSION,
         "request_id": request_id,
@@ -77,6 +88,7 @@ def settlement_payload(
         "cached_tokens": cached_tokens,
         "counts_as_request": counts_as_request,
         "stream": stream,
+        "traceparent": traceparent,
     }
 
 
@@ -99,6 +111,11 @@ def parse_settlement(payload: dict[str, Any]) -> SettlementInstruction:
             cached_tokens=int(payload["cached_tokens"]),
             counts_as_request=bool(payload["counts_as_request"]),
             stream=bool(payload.get("stream", False)),
+            traceparent=_optional_str(payload.get("traceparent")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise UnknownPayloadError(f"malformed settlement payload: {exc}") from exc
+
+
+def _optional_str(value: object) -> str | None:
+    return None if value is None else str(value)
