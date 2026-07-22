@@ -1,0 +1,28 @@
+# Grafana Tempo (3.0.2), single-binary trace store.
+#
+# Tempo does NOT enable OTLP receivers by default: without the distributor.receivers.otlp block
+# below, the collector's push to tempo:4317 is connection-refused and no traces land, and the
+# collector does not complain loudly about it. So it is turned on explicitly.
+#
+# Local filesystem storage, because this is a compose demo, not a cluster. It is enough to turn
+# an exemplar's trace_id into a full request waterfall, which is the only job Tempo has here.
+
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/blocks
+    wal:
+      path: /var/tempo/wal

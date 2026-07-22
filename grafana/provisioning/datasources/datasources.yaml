@@ -1,0 +1,28 @@
+# Grafana datasources as code (Grafana 13.1.1). Nothing here is clicked in by hand.
+#
+# The load-bearing part is exemplarTraceIdDestinations on the Prometheus datasource: it makes
+# the trace_id an exemplar carries clickable straight into Tempo. Its `name` MUST equal the
+# exemplar label the app attaches (trace_id), and datasourceUid MUST point at the Tempo
+# datasource's explicit uid below. Auto-generated uids would break that hop silently.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      httpMethod: POST
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
+          urlDisplayLabel: "View trace in Tempo"
+
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200

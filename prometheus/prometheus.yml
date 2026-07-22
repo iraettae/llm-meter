@@ -1,0 +1,25 @@
+# Prometheus (v3.13.1 image tag; the leading v is REQUIRED for prom/prometheus, unlike the
+# bare-semver Grafana and Tempo tags).
+#
+# Exemplar STORAGE is not configured here: as of v3.13.1 it is still a command-line feature
+# flag that has not graduated, so the container command carries
+#   --enable-feature=exemplar-storage
+# (see docker-compose.yml). Without that flag Prometheus scrapes the exemplars and then throws
+# them away, and the metric-to-trace jump is dead. The buffer size below only takes effect once
+# the flag is on.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+storage:
+  exemplars:
+    max_exemplars: 100000
+
+scrape_configs:
+  - job_name: llm-meter-api
+    metrics_path: /metrics
+    # Prometheus negotiates OpenMetrics via its Accept header automatically, which is the only
+    # exposition format prometheus-client emits exemplars in. Do not force the text format here.
+    static_configs:
+      - targets: ["api:8000"]
