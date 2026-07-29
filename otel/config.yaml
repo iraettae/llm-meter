@@ -1,0 +1,38 @@
+# OpenTelemetry Collector (contrib 0.157.0).
+#
+# Mounted at EXACTLY /etc/otelcol-contrib/config.yaml, the contrib image's baked config path.
+# Mount it anywhere else and the container boots its built-in default and silently forwards
+# nothing.
+#
+# The api and the worker export OTLP to this collector; the collector batches and forwards to
+# Tempo. Having the collector in the middle means the app commits to one stable OTLP endpoint
+# rather than to Tempo's wire format, and a processor (batching now, tail-sampling later) can
+# be slotted in without touching the app.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      # Plaintext inside the compose network. The nested `tls:` block is the current schema;
+      # the old top-level `insecure: true` was removed and fails validation on 0.157.0.
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/tempo]

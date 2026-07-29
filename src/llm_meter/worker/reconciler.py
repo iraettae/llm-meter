@@ -162,11 +162,17 @@ class Reconciler:
             # the same counters from two different snapshots.
             drifts = [await self._reconcile_tenant(session, tenant_id) for tenant_id in tenant_ids]
 
+            # The runbook's backlog gauge, sampled here because this tick already holds the
+            # lock and a transaction: one indexed COUNT over the pending partial index, once a
+            # minute, from the single replica that won the lock.
+            pending = int(await session.scalar(text(_PENDING_COUNT_SQL)) or 0)
+
         report = ReconcileReport(
             ran=True, tenants=tuple(drifts), duration_seconds=time.perf_counter() - started
         )
         if self._metrics is not None:
             self._metrics.set_budget_drift(report.worst_drift_pico_usd)
+            self._metrics.set_outbox_pending(pending)
         return report
 
     async def run(self, *, interval_seconds: float = 60.0) -> None:
@@ -246,3 +252,7 @@ class Reconciler:
 #: nothing. A deployment with more tenants than fit in one tick would window this by
 #: last-activity; saying so is cheaper than pretending the problem does not exist.
 _TENANTS_SQL = "SELECT id FROM tenants ORDER BY id"
+
+#: The backlog depth. Predicate matches ix_outbox_pending exactly, so this is an index-only
+#: count over the unprocessed tail, not a scan of the whole (append-only until retention) table.
+_PENDING_COUNT_SQL = "SELECT count(*) FROM outbox WHERE processed_at IS NULL AND NOT dead"

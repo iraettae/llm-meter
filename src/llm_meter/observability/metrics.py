@@ -15,7 +15,31 @@ The full runbook-driven metric set is the observability release; this is the v0.
 
 from prometheus_client import CollectorRegistry, Counter, Enum, Gauge, Histogram
 
-__all__ = ["Metrics"]
+__all__ = ["CIRCUIT_STATES", "OUTBOX_OUTCOMES", "REQUEST_OUTCOMES", "Metrics"]
+
+#: Every value the `outcome` label on `requests_total` can take: the three the pipeline returns
+#: plus the stable `error_code` of every GatewayError the HTTP layer counts. Declared here, next
+#: to the metric that carries them, because this list IS the label's cardinality: it is what
+#: `make series` counts and what the README publishes. A test asserts it covers every
+#: GatewayError, so adding an error without landing here fails the build rather than quietly
+#: making the published number wrong.
+REQUEST_OUTCOMES = (
+    "allowed",
+    "provider_error",
+    "client_disconnect",
+    "unauthorized",
+    "scope_missing",
+    "model_unknown",
+    "max_tokens_too_large",
+    "rate_limited",
+    "budget_exceeded",
+    "circuit_open",
+)
+
+#: What can happen to an outbox row on its way out of the queue.
+OUTBOX_OUTCOMES = ("processed", "replayed", "dead", "retried")
+
+CIRCUIT_STATES = ("closed", "open", "half_open")
 
 # Provider latency in seconds. Buckets span a fast local call to a provider crawling at a
 # second per token: the tail is where the interesting incidents live.
@@ -81,7 +105,16 @@ class Metrics:
             "llm_meter_circuit_state",
             "Circuit breaker state per provider and model.",
             ["model"],
-            states=["closed", "open", "half_open"],
+            states=list(CIRCUIT_STATES),
+            registry=registry,
+        )
+        # The unprocessed tail of the outbox right now: the runbook's "is the worker keeping
+        # up" gauge. Set by the reconciler, which already holds an advisory lock once a minute,
+        # so exactly one replica reports it; dashboards aggregate with max() across replicas.
+        # A rising value with a flat processed rate is a stuck worker, not a busy one.
+        self.outbox_pending_rows = Gauge(
+            "llm_meter_outbox_pending_rows",
+            "Outbox rows not yet processed and not dead. Worker backlog depth.",
             registry=registry,
         )
 
@@ -92,8 +125,23 @@ class Metrics:
         self.cost_estimated_pico_usd.labels(model=model).inc(estimated_pico_usd)
         self.cost_reported_pico_usd.labels(model=model).inc(reported_pico_usd)
 
-    def observe_provider_latency(self, *, model: str, seconds: float) -> None:
-        self.provider_latency_seconds.labels(model=model).observe(seconds)
+    def observe_provider_latency(
+        self, *, model: str, seconds: float, trace_id: str | None = None
+    ) -> None:
+        """Record the provider call, optionally with an exemplar linking this bucket to the
+        trace of the exact request behind it.
+
+        The exemplar rides only on a histogram bucket (a gauge or an Enum cannot carry one),
+        which is why the p99-to-trace jump lives on THIS metric and not on any of the gauges.
+        `{"trace_id": <32 hex>}` is 40 of the 128 runes prometheus-client sums over an
+        exemplar, so it never trips the limit that would raise inside the request path. A None
+        trace_id (no active span) records the observation without an exemplar.
+        """
+        bucket = self.provider_latency_seconds.labels(model=model)
+        if trace_id is None:
+            bucket.observe(seconds)
+        else:
+            bucket.observe(seconds, exemplar={"trace_id": trace_id})
 
     def set_degraded(self, *, degraded: bool) -> None:
         self.degraded_mode.set(1 if degraded else 0)
@@ -109,6 +157,9 @@ class Metrics:
 
     def set_budget_drift(self, drift_pico_usd: int) -> None:
         self.budget_drift_pico_usd.set(drift_pico_usd)
+
+    def set_outbox_pending(self, rows: int) -> None:
+        self.outbox_pending_rows.set(rows)
 
     def record_reconcile_repair(self) -> None:
         self.reconcile_repairs.inc()

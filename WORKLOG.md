@@ -14,7 +14,7 @@ raw "I did this in N hours".
 | 1 | v0.1.0: skeleton and money | 40 | ~15.5 |
 | 2 | v0.2.0: SSE streaming with cancellation | 26 | ~5.5 |
 | 3 | v0.3.0: worker, outbox, reconciler, breaker | 22 | ~7.5 |
-| 4 | v0.4.0: observability | 26 | |
+| 4 | v0.4.0: observability | 26 | ~7.0 |
 | 5 | v0.4.1: load and documentation | 16 | |
 | | **Total** | **130** | |
 
@@ -139,3 +139,27 @@ The uncomfortable find: production wiring never passed a streaming upstream, so 
 the tests assembled their own pipeline. The lesson went into `tests/test_wiring.py`, which
 inspects the actual `app.wiring` pipeline (streaming upstream present, breaker present, one
 shared client) rather than a hand-built one.
+
+## Phase 4: observability (v0.4.0)
+
+| Work | Hours | Note |
+|---|---|---|
+| version recon: OTel/Tempo/Prometheus/Grafana reality against the frozen stack | 1.0 | resolved with the actual lock, not docs; no downgrade, no httpx2, no grpcio (the ARQ lesson) |
+| the runbook, written first | 0.4 | questions to symptom to metric to action; every later metric maps to a row |
+| tracing module: provider, W3C propagation, the span-link helper | 0.8 | tolerant of no collector so trace ids exist for exemplars offline |
+| manual money spans + traceparent through the outbox + the worker span link | 1.1 | link not parent; captured at open_stream for the streaming path since finalize outlives the request |
+| exemplars: histogram attach + the /metrics OpenMetrics negotiation | 0.6 | the plain generator dropped every exemplar silently; that was the load-bearing fix |
+| auto-instrumentation wiring + the outbox backlog gauge | 0.6 | fastapi/sqlalchemy/redis/httpx/asyncpg, only from the two entry points |
+| the compose backend + configs + Grafana provisioning + dashboard as code | 1.3 | four trap-configs (Tempo receivers off by default, collector config path, prometheus flag, tag prefixes) |
+| tests: trace-link (red-on-removal), exemplar exposition, metric shapes | 0.7 | |
+| README observability + cardinality number, changelog, worklog | 0.5 | ~108 series, computed with the arithmetic, not asserted |
+| end-to-end verification on the live stack | 0.4 | exemplar trace_id resolved in Tempo to a waterfall with the money spans; Tempo was just unpublished to the host, not broken |
+| **Phase 4 total** | **~7.0** | estimate 26 |
+
+The hour that paid for itself was the version recon. The brief named OpenTelemetry, and
+`opentelemetry-instrumentation-sqlalchemy` is the exact reason `sqlalchemy` was already pinned
+`<2.1` back in stage 1; adding the full OTel set could easily have forced a downgrade the way
+ARQ did. It did not, but that is a fact proved with the resolver, not an assumption. The one
+scare in verification was self-inflicted: Tempo answered nothing on `localhost:3200` because I
+never published its port, and it does not need to be published (Grafana reaches it in-network).
+The traces had been landing the whole time.

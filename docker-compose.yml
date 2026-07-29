@@ -66,6 +66,11 @@ services:
       LLM_METER_DATABASE_URL: postgresql+asyncpg://llm_meter:llm_meter@postgres:5432/llm_meter
       LLM_METER_REDIS_URL: redis://redis:6379/0
       LLM_METER_UPSTREAM_BASE_URL: http://fake-upstream:9000/v1
+      # Traces to the collector over OTLP/HTTP. The presence of the endpoint is what makes the
+      # app install the exporter (configure_tracing no-ops the exporter when it is unset).
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_SERVICE_NAME: llm-meter-api
     ports:
       - "8000:8000"
     healthcheck:
@@ -96,9 +101,70 @@ services:
     environment:
       LLM_METER_DATABASE_URL: postgresql+asyncpg://llm_meter:llm_meter@postgres:5432/llm_meter
       LLM_METER_REDIS_URL: redis://redis:6379/0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_SERVICE_NAME: llm-meter-worker
     depends_on:
       api:
         condition: service_healthy
 
+  # Receives OTLP spans from the api and worker, batches them, forwards to Tempo. The contrib
+  # distro is the one build that ships both the OTLP receiver and the OTLP-to-Tempo exporter in
+  # a single binary, so the app commits to one stable endpoint and processors can be slotted in
+  # without rebuilding. Config path is the image's baked default; mount it elsewhere and it
+  # silently boots the built-in default and drops everything.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.157.0
+    command: ["--config", "/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      - tempo
+
+  # Single-binary trace store. Turns an exemplar's trace_id into a full request waterfall with
+  # budget.reserve, provider.call and the linked budget.commit. OTLP receivers are off by
+  # default, so tempo.yaml turns them on explicitly.
+  tempo:
+    image: grafana/tempo:3.0.2
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo_data:/var/tempo
+
+  # Scrapes the api /metrics and, with exemplar storage on, holds both the money counters and
+  # the trace_id exemplars that jump from a metric spike to the exact trace. The
+  # --enable-feature flag is mandatory: exemplar storage has not graduated in v3.13.1.
+  prometheus:
+    image: prom/prometheus:v3.13.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--enable-feature=exemplar-storage"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # The single pane: renders the Prometheus dashboards and follows an exemplar's trace_id into
+  # Tempo, all from provisioned yaml/json in git rather than clicked in by hand. Anonymous
+  # viewer access and a fixed admin password are dev-only conveniences.
+  grafana:
+    image: grafana/grafana:13.1.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - tempo
+
 volumes:
   postgres_data:
+  tempo_data:

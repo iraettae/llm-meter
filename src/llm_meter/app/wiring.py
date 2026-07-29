@@ -26,7 +26,8 @@ from llm_meter.budget import DegradingBudgetGate
 from llm_meter.config import get_settings
 from llm_meter.gateway import GatewayPipeline, HttpxUpstream, build_upstream_client
 from llm_meter.ledger import PostgresLedger
-from llm_meter.observability import Metrics, configure_logging, get_logger
+from llm_meter.observability import Metrics, configure_logging, configure_tracing, get_logger
+from llm_meter.observability.instrument import instrument_api
 from llm_meter.pricing import DEFAULT_CATALOG
 from llm_meter.redisops import BudgetGate, RateLimiter
 from llm_meter.tokens import TiktokenProvider, TokenEstimator
@@ -137,3 +138,10 @@ app = create_app(
     metrics=_metrics,
     lifespan=_lifespan,
 )
+
+# Tracing last, after the app and pools exist. configure_tracing installs the provider (and the
+# OTLP exporter if OTEL_EXPORTER_OTLP_ENDPOINT is set); instrument_api adds the auto-spans. This
+# is the one module where instrumentation runs, and it runs because uvicorn imports this module
+# to serve `app`, not as an accident of importing something else.
+configure_tracing("llm-meter-api")
+instrument_api(app, _engine)

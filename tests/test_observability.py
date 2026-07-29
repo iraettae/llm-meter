@@ -150,3 +150,41 @@ def test_outbox_outcomes_are_separate_series() -> None:
     assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "processed"}) == 1.0
     assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "replayed"}) == 1.0
     assert _value(registry, "llm_meter_outbox_rows_total", {"outcome": "dead"}) == 1.0
+
+
+def test_outbox_pending_is_a_plain_gauge() -> None:
+    """Backlog depth, set to an absolute value, not incremented. It answers "how deep is the
+    tail right now", so the last write wins rather than accumulating."""
+    registry = CollectorRegistry()
+    metrics = Metrics(registry)
+    metrics.set_outbox_pending(7)
+    metrics.set_outbox_pending(3)
+    assert _value(registry, "llm_meter_outbox_pending_rows", {}) == 3.0
+
+
+def test_request_outcomes_covers_every_error_the_code_can_raise() -> None:
+    """Guards the README's series number against drift.
+
+    `REQUEST_OUTCOMES` is the declared domain of the `outcome` label, and `make series` counts
+    the cardinality the README publishes from it. It is only right if it lists every outcome the
+    code can actually produce. Add a GatewayError subclass with a fresh error_code and this
+    fails until the list (and the published number) catch up, instead of the README quietly
+    becoming wrong.
+    """
+
+    from llm_meter.gateway import errors as error_module
+    from llm_meter.observability.metrics import REQUEST_OUTCOMES
+
+    raised_codes = {
+        cls.error_code
+        for cls in vars(error_module).values()
+        if isinstance(cls, type)
+        and issubclass(cls, error_module.GatewayError)
+        and cls is not error_module.GatewayError
+    }
+    missing = raised_codes - set(REQUEST_OUTCOMES)
+    assert not missing, f"REQUEST_OUTCOMES is missing error outcomes: {sorted(missing)}"
+
+    # The pipeline's own three, which are returned rather than raised.
+    for returned in ("allowed", "provider_error", "client_disconnect"):
+        assert returned in REQUEST_OUTCOMES

@@ -46,7 +46,12 @@ from llm_meter.gateway.ports import (
     UpstreamResult,
 )
 from llm_meter.money import PicoUsd
-from llm_meter.observability import Metrics
+from llm_meter.observability import (
+    Metrics,
+    current_trace_id_hex,
+    get_tracer,
+    inject_traceparent,
+)
 from llm_meter.outbox import settlement_payload
 from llm_meter.pricing import Catalog, Usage
 from llm_meter.streaming import StreamRelay, StreamUsage
@@ -59,6 +64,10 @@ __all__ = [
     "StreamOpen",
     "TenantContext",
 ]
+
+#: The gateway's manual money spans hang off this tracer. Module-scoped, so with no tracer
+#: provider configured (offline tests) it is a cheap no-op rather than a per-call lookup.
+_TRACER = get_tracer("llm_meter.gateway")
 
 _INVOKE_SCOPE = "llm:invoke"
 
@@ -195,12 +204,25 @@ class GatewayPipeline:
                     retry_after_seconds=self._breaker_cooldown_hint,
                 )
 
-        reservation = await self._budget.reserve(
-            tenant_id=tenant.tenant_id,
-            request_id=request.request_id,
-            limit_pico_usd=tenant.budget_limit_pico_usd,
-            estimate_pico_usd=estimate_cost,
-        )
+        # budget.reserve: the money span that says what was reserved and whether Redis was up.
+        # A manual span, because auto-instrumentation sees a Redis EVALSHA but cannot know it
+        # is a budget reservation rather than any other Lua call.
+        with _TRACER.start_as_current_span(
+            "budget.reserve",
+            attributes={
+                "llm_meter.tenant_id": tenant.tenant_id,
+                "llm_meter.model": request.model,
+                "llm_meter.cost.estimated_pico_usd": int(estimate_cost),
+            },
+        ) as span:
+            reservation = await self._budget.reserve(
+                tenant_id=tenant.tenant_id,
+                request_id=request.request_id,
+                limit_pico_usd=tenant.budget_limit_pico_usd,
+                estimate_pico_usd=estimate_cost,
+            )
+            span.set_attribute("llm_meter.degraded", reservation.degraded)
+            span.set_attribute("llm_meter.reservation.allowed", reservation.allowed)
         if not reservation.allowed:
             # 402 BEFORE the provider is called, on the streaming path too.
             raise BudgetExceededError(
@@ -221,16 +243,25 @@ class GatewayPipeline:
     ) -> CompletionOutcome:
         max_out, estimate, estimate_cost = await self._preflight(tenant=tenant, request=request)
 
+        # provider.call: the span that owns the time we do not control. Its trace id becomes
+        # the exemplar on the latency histogram, so a p99 spike on the dashboard hands you the
+        # exact slow request. Recorded inside the span so current_trace_id_hex() sees it.
         started = time.perf_counter()
-        result = await self._upstream.complete(
-            model=request.model,
-            messages=[_message_dict(m) for m in request.messages],
-            max_tokens=max_out,
-        )
-        if self._metrics is not None:
-            self._metrics.observe_provider_latency(
-                model=request.model, seconds=time.perf_counter() - started
+        with _TRACER.start_as_current_span(
+            "provider.call",
+            attributes={"llm_meter.tenant_id": tenant.tenant_id, "llm_meter.model": request.model},
+        ):
+            result = await self._upstream.complete(
+                model=request.model,
+                messages=[_message_dict(m) for m in request.messages],
+                max_tokens=max_out,
             )
+            if self._metrics is not None:
+                self._metrics.observe_provider_latency(
+                    model=request.model,
+                    seconds=time.perf_counter() - started,
+                    trace_id=current_trace_id_hex(),
+                )
         await self._report_to_breaker(model=request.model, ok=result.ok)
 
         actual_cost, reported = self._actual_cost(request.model, result, estimate_cost)
@@ -256,6 +287,10 @@ class GatewayPipeline:
                 completion_tokens=result.completion_tokens if completed else 0,
                 cached_tokens=result.cached_tokens if completed else 0,
                 counts_as_request=completed,
+                # The request's traceparent, so the worker's budget.commit span links back to
+                # THIS trace. Without it the settlement is a trace orphan and "where did the
+                # money go for this request" has no answer.
+                traceparent=inject_traceparent(),
             ),
         )
 
@@ -291,14 +326,26 @@ class GatewayPipeline:
 
         max_out, _estimate, estimate_cost = await self._preflight(tenant=tenant, request=request)
 
+        # Capture the request's traceparent NOW, while the request context is live. The
+        # settlement runs later in the relay's shielded finalize, after the request span may be
+        # gone, so it cannot inject its own; it links back to what we serialise here.
         stack = AsyncExitStack()
-        upstream = await stack.enter_async_context(
-            self._streaming_upstream.stream(
-                model=request.model,
-                messages=[_message_dict(m) for m in request.messages],
-                max_tokens=max_out,
+        with _TRACER.start_as_current_span(
+            "provider.call",
+            attributes={
+                "llm_meter.tenant_id": tenant.tenant_id,
+                "llm_meter.model": request.model,
+                "llm_meter.stream": True,
+            },
+        ):
+            traceparent = inject_traceparent()
+            upstream = await stack.enter_async_context(
+                self._streaming_upstream.stream(
+                    model=request.model,
+                    messages=[_message_dict(m) for m in request.messages],
+                    max_tokens=max_out,
+                )
             )
-        )
 
         # The breaker learns from the response STATUS, which httpx gives us before the body.
         # Not from whether the stream later completed: a stream cut half way through is a
@@ -312,7 +359,11 @@ class GatewayPipeline:
             body = await upstream.read_error_body()
             await stack.aclose()
             await self._finalize_stream(
-                tenant=tenant, request=request, hold_pico_usd=estimate_cost, usage=None
+                tenant=tenant,
+                request=request,
+                hold_pico_usd=estimate_cost,
+                usage=None,
+                traceparent=traceparent,
             )
             if self._metrics is not None:
                 self._metrics.record_outcome("provider_error")
@@ -320,7 +371,11 @@ class GatewayPipeline:
 
         async def finalize(usage: StreamUsage) -> None:
             await self._finalize_stream(
-                tenant=tenant, request=request, hold_pico_usd=estimate_cost, usage=usage
+                tenant=tenant,
+                request=request,
+                hold_pico_usd=estimate_cost,
+                usage=usage,
+                traceparent=traceparent,
             )
 
         relay = StreamRelay(chunks=upstream.aiter_bytes(), finalizer=finalize, closer=stack.aclose)
@@ -333,6 +388,7 @@ class GatewayPipeline:
         request: CompletionRequest,
         hold_pico_usd: PicoUsd,
         usage: StreamUsage | None,
+        traceparent: str | None = None,
     ) -> None:
         """Settle a stream: what it actually cost, whether it finished or was cut.
 
@@ -370,6 +426,7 @@ class GatewayPipeline:
                 cached_tokens=usage.cached_tokens if usage is not None else 0,
                 counts_as_request=charged,
                 stream=True,
+                traceparent=traceparent,
             ),
         )
 

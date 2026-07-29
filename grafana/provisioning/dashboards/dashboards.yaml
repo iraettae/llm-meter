@@ -1,0 +1,17 @@
+# The dashboard provider: load *.json from a folder, so dashboards are code in git rather than
+# state clicked into Grafana's database. allowUiUpdates is off on purpose: a dashboard edited in
+# the UI and not in git is a dashboard that does not survive the next `docker compose up`.
+
+apiVersion: 1
+
+providers:
+  - name: llm-meter
+    orgId: 1
+    folder: llm-meter
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

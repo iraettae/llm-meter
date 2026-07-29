@@ -20,7 +20,8 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from llm_meter.config import get_settings
-from llm_meter.observability import Metrics, configure_logging, get_logger
+from llm_meter.observability import Metrics, configure_logging, configure_tracing, get_logger
+from llm_meter.observability.instrument import instrument_worker
 from llm_meter.redisops import BudgetGate
 from llm_meter.worker.outbox_worker import OutboxWorker
 from llm_meter.worker.reconciler import Reconciler
@@ -32,9 +33,11 @@ _log = get_logger("llm_meter.worker")
 async def _amain() -> None:
     settings = get_settings()
     configure_logging(level=settings.log_level, json_output=settings.log_json)
+    configure_tracing("llm-meter-worker")
 
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
+    instrument_worker(engine)
     redis: Redis = Redis.from_url(settings.redis_url)
     # Its own registry: this process serves no /metrics endpoint yet, and reusing the global
     # one would silently collide with the API's collectors if the two ever shared an import.

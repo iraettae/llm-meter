@@ -84,7 +84,7 @@ class DegradingBudgetGate:
             used = int((await session.execute(_CHECK, {"tenant": tenant_id})).scalar_one())
             remaining = limit_pico_usd - used
             allowed = used + estimate_pico_usd <= limit_pico_usd
-        return ReserveResult(allowed=allowed, remaining_pico_usd=remaining)
+        return ReserveResult(allowed=allowed, remaining_pico_usd=remaining, degraded=True)
 
     async def settle(
         self, *, tenant_id: str, request_id: str, actual_cost_pico_usd: int

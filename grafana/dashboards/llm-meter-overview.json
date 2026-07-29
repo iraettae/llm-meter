@@ -1,0 +1,154 @@
+{
+  "uid": "llm-meter-overview",
+  "title": "llm-meter overview",
+  "tags": ["llm-meter"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "10s",
+  "time": { "from": "now-15m", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Provider p99 latency (runbook: where is the time)",
+      "description": "The exemplar diamonds carry the trace_id of the exact slow request. Click one to open it in Tempo.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(llm_meter_provider_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99 {{model}}",
+          "exemplar": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Request outcomes (runbook: us or the provider)",
+      "description": "provider_error and circuit_open point at the provider; budget_exceeded, rate_limited and client_disconnect are the gateway working as designed.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (outcome) (rate(llm_meter_requests_total[5m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Circuit state (runbook: are we hammering a dead provider)",
+      "description": "A stateset: the active state reads 1. open means we are shedding load; half_open is a recovery probe.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "max": 1, "min": 0 }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "llm_meter_circuit_state",
+          "legendFormat": "{{model}} {{llm_meter_circuit_state}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Budget drift, pico_usd (runbook: are the counters lying)",
+      "description": "Signed: positive means Redis over-counts and denies money that is there; negative means it under-counts and lets an overspend through. A drift that persists across ticks is a bug, not lag.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max(llm_meter_budget_drift_pico_usd)",
+          "legendFormat": "worst drift"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Outbox backlog (runbook: is the worker keeping up)",
+      "description": "The unprocessed tail. A rising line with a flat processed rate is a stuck worker, not a busy one.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max(llm_meter_outbox_pending_rows)",
+          "legendFormat": "pending rows"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (outcome) (rate(llm_meter_outbox_rows_total[5m]))",
+          "legendFormat": "{{outcome}}/s"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Reservation efficiency (runbook: are we over-reserving)",
+      "description": "reported / estimated. Far below 1 means we reserve much more than we charge; the tenant hits 402 sooner than their spend warrants.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "max": 1, "min": 0 }, "overrides": [] },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(llm_meter_cost_reported_pico_usd_total[1h])) / sum(rate(llm_meter_cost_estimated_pico_usd_total[1h]))",
+          "legendFormat": "efficiency"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Degraded mode (runbook: is Redis down)",
+      "description": "1 while a Redis outage has the budget on the Postgres degraded path (ADR 0003) and the rate limiter failing open (ADR 0002).",
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "healthy" }, "1": { "text": "DEGRADED" } } }
+          ]
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max(llm_meter_gateway_degraded_mode)",
+          "legendFormat": "degraded"
+        }
+      ]
+    }
+  ]
+}

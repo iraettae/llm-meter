@@ -24,10 +24,11 @@ A gateway to OpenAI-compatible LLM providers that answers two questions a plain 
 > decisions overrule the original plan, because checking it against 2026 reality broke it:
 > see [`docs/dependency-audit.md`](docs/dependency-audit.md).
 
-**Status: v0.3.0.** The outbox worker, the reconciler and the shared circuit breaker are in.
-What remains is the observability tag: OpenTelemetry traces, the runbook, and the load and
-chaos scenarios. Nothing here claims to be production-ready, and every number below was
-measured against the fake provider in this repository, not against a real one.
+**Status: v0.4.0.** Observability is in: OpenTelemetry traces with manual money spans, a
+Prometheus metric set built from a runbook, and exemplars that jump from a p99 spike to the
+exact trace. What remains is the load and chaos tag. Nothing here claims to be
+production-ready, and every number below was measured against the fake provider in this
+repository, not against a real one.
 
 ## Why this exists
 
@@ -93,6 +94,55 @@ Every one of these has an ADR with the rejected alternatives.
   through an atomic Lua operation. A per-process breaker sends one probe per instance and the
   recovery itself knocks the provider back over. Proved with two real gateways in CI, not a
   paragraph.
+
+## Observability
+
+Built from questions, not from a list of exporters. The questions live in
+[`docs/runbook.md`](docs/runbook.md): symptom, the exact metric, the action. Every metric and
+every Grafana panel exists to answer a row there, and there is no panel that answers no written
+question.
+
+**Traces answer the two questions a metric cannot.** "Where did the time go for this request"
+and "where did the money settle for this request" are about one request out of millions, and no
+metric holds per-request detail without becoming a cardinality bomb. So there are manual spans,
+`budget.reserve`, `provider.call` and `budget.commit`, carrying the attributes auto-instrumentation
+cannot know (tenant, model, estimated and reported cost, degraded). The settlement runs in the
+worker, in another process, after the request returned, so its `budget.commit` span **links** back
+to the request trace rather than parenting to it: a parent would lie about lifetime. The link
+crosses the process boundary as a `traceparent` serialised into the outbox row. `tests/test_trace_link.py`
+proves it and goes red, a trace orphan, the moment that serialisation is removed.
+
+**Exemplars are the bridge.** The `provider.call` span's trace id is attached as an exemplar on
+the latency histogram, so a p99 spike on the dashboard hands you the `trace_id` of the exact slow
+request and Grafana opens it in Tempo. This needs the `/metrics` endpoint to serve OpenMetrics
+(exemplars exist in no other exposition), which it now negotiates.
+
+**Cardinality is counted, not asserted.** `tenant_id` is deliberately not a label on anything: a
+tenant label makes the series count grow with the customer base. The `model` label is safe
+because an unknown model is a `400` before any metric fires, so it only ever takes the catalog's
+values. The whole metric set is a fixed **108 active series**, and that number is not a claim to
+take on trust: `make series` recomputes it from the real registry, exercising every label
+combination the code can produce.
+
+| Metric | Series |
+|---|---:|
+| `requests_total` (10 outcomes) | 10 |
+| `cost_estimated_pico_usd_total` (5 models) | 5 |
+| `cost_reported_pico_usd_total` (5 models) | 5 |
+| `provider_request_duration_seconds` (histogram, 5 models x 13) | 65 |
+| `circuit_state` (5 models x 3 states) | 15 |
+| `outbox_rows_total` (4 outcomes) | 4 |
+| `gateway_degraded_mode`, `budget_drift_pico_usd`, `reconcile_repairs_total`, `outbox_pending_rows` | 4 |
+| **Total** | **108** |
+
+It grows by 18 series per model added to the catalog and by 1 per new outcome, also printed by
+`make series`. A test fails if a new error outcome appears without the count catching up, so the
+number cannot quietly go stale. Per-customer money
+lives in the `usage_rollup_hourly` Postgres table instead, queried by tenant. If per-tenant metrics
+were ever needed they would be shaped top-N-plus-`other`, never the raw id.
+
+The backend is `docker compose up`: an OpenTelemetry collector, Tempo, Prometheus and Grafana, all
+provisioned from yaml and json in git. Grafana is at `localhost:3000`.
 
 ## Limitations
 

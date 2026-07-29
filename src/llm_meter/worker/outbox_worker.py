@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from llm_meter.observability import Metrics, get_logger
+from llm_meter.observability import Metrics, get_logger, get_tracer, link_from_traceparent
 from llm_meter.outbox import (
     OUTBOX_KIND_SETTLE,
     SettlementInstruction,
@@ -42,6 +42,7 @@ from llm_meter.worker.ports import BudgetSettlePort
 __all__ = ["ClaimedRow", "OutboxWorker"]
 
 _log = get_logger("llm_meter.worker")
+_TRACER = get_tracer("llm_meter.worker")
 
 #: How long a claimed row stays invisible to other workers. Generous against the work itself
 #: (one Redis round trip and one small transaction) and short enough that a killed worker's
@@ -201,34 +202,55 @@ class OutboxWorker:
         return parse_settlement(row.payload)
 
     async def _settle(self, row: ClaimedRow, instruction: SettlementInstruction) -> None:
-        # (1) Redis, idempotent by construction. A replay finds no reservation marker and
-        # releases nothing, which is why this can safely run before the durable stamp.
-        result = await self._budget.settle(
-            tenant_id=instruction.tenant_id,
-            request_id=instruction.request_id,
-            actual_cost_pico_usd=instruction.actual_pico_usd,
+        # budget.commit: the settlement span, LINKED to the request trace rather than
+        # parented to it. A parent would claim to live inside the request's lifetime, and this
+        # runs in a different process after the request returned; a link points back without
+        # lying about time. context=None gives the span its own trace; the link is the thread
+        # back to the original request. A row with no traceparent (an old row, or one written
+        # outside a trace) links to nothing and the span stands alone, honestly.
+        link = link_from_traceparent(instruction.traceparent)
+        span = _TRACER.start_span(
+            "budget.commit",
+            context=None,
+            links=[link] if link is not None else (),
+            attributes={
+                "llm_meter.tenant_id": instruction.tenant_id,
+                "llm_meter.model": instruction.model,
+                "llm_meter.cost.reported_pico_usd": instruction.actual_pico_usd,
+                "llm_meter.linked": link is not None,
+            },
         )
-        if result.was_replay:
-            _log.info(
-                "outbox_settle_replayed", row_id=row.row_id, request_id=instruction.request_id
+        try:
+            # (1) Redis, idempotent by construction. A replay finds no reservation marker and
+            # releases nothing, which is why this can safely run before the durable stamp.
+            result = await self._budget.settle(
+                tenant_id=instruction.tenant_id,
+                request_id=instruction.request_id,
+                actual_cost_pico_usd=instruction.actual_pico_usd,
             )
+            if result.was_replay:
+                _log.info(
+                    "outbox_settle_replayed", row_id=row.row_id, request_id=instruction.request_id
+                )
 
-        # (2) Postgres, rollup and stamp in one transaction. Either both or neither.
-        async with self._sessionmaker() as session, session.begin():
-            await session.execute(
-                _ROLLUP_SQL,
-                {
-                    "row_id": row.row_id,
-                    "tenant_id": instruction.tenant_id,
-                    "model": instruction.model,
-                    "requests": 1 if instruction.counts_as_request else 0,
-                    "prompt_tokens": instruction.prompt_tokens,
-                    "completion_tokens": instruction.completion_tokens,
-                    "cached_tokens": instruction.cached_tokens,
-                    "cost": instruction.actual_pico_usd,
-                },
-            )
-            await session.execute(_MARK_PROCESSED_SQL, {"row_id": row.row_id})
+            # (2) Postgres, rollup and stamp in one transaction. Either both or neither.
+            async with self._sessionmaker() as session, session.begin():
+                await session.execute(
+                    _ROLLUP_SQL,
+                    {
+                        "row_id": row.row_id,
+                        "tenant_id": instruction.tenant_id,
+                        "model": instruction.model,
+                        "requests": 1 if instruction.counts_as_request else 0,
+                        "prompt_tokens": instruction.prompt_tokens,
+                        "completion_tokens": instruction.completion_tokens,
+                        "cached_tokens": instruction.cached_tokens,
+                        "cost": instruction.actual_pico_usd,
+                    },
+                )
+                await session.execute(_MARK_PROCESSED_SQL, {"row_id": row.row_id})
+        finally:
+            span.end()
 
         if self._metrics is not None:
             self._metrics.record_outbox_processed(replayed=result.was_replay)

@@ -57,6 +57,10 @@ class ReserveResult:
     allowed: bool
     #: Remaining budget after this decision, pico_usd. On deny: what was available.
     remaining_pico_usd: int
+    #: True when this reservation was decided on the Postgres degraded path because Redis was
+    #: unavailable (ADR 0003). The fast Redis path leaves it False. Carried onto the
+    #: budget.reserve span so a trace shows whether a request was served while degraded.
+    degraded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
