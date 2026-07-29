@@ -15,7 +15,31 @@ The full runbook-driven metric set is the observability release; this is the v0.
 
 from prometheus_client import CollectorRegistry, Counter, Enum, Gauge, Histogram
 
-__all__ = ["Metrics"]
+__all__ = ["CIRCUIT_STATES", "OUTBOX_OUTCOMES", "REQUEST_OUTCOMES", "Metrics"]
+
+#: Every value the `outcome` label on `requests_total` can take: the three the pipeline returns
+#: plus the stable `error_code` of every GatewayError the HTTP layer counts. Declared here, next
+#: to the metric that carries them, because this list IS the label's cardinality: it is what
+#: `make series` counts and what the README publishes. A test asserts it covers every
+#: GatewayError, so adding an error without landing here fails the build rather than quietly
+#: making the published number wrong.
+REQUEST_OUTCOMES = (
+    "allowed",
+    "provider_error",
+    "client_disconnect",
+    "unauthorized",
+    "scope_missing",
+    "model_unknown",
+    "max_tokens_too_large",
+    "rate_limited",
+    "budget_exceeded",
+    "circuit_open",
+)
+
+#: What can happen to an outbox row on its way out of the queue.
+OUTBOX_OUTCOMES = ("processed", "replayed", "dead", "retried")
+
+CIRCUIT_STATES = ("closed", "open", "half_open")
 
 # Provider latency in seconds. Buckets span a fast local call to a provider crawling at a
 # second per token: the tail is where the interesting incidents live.
@@ -81,7 +105,7 @@ class Metrics:
             "llm_meter_circuit_state",
             "Circuit breaker state per provider and model.",
             ["model"],
-            states=["closed", "open", "half_open"],
+            states=list(CIRCUIT_STATES),
             registry=registry,
         )
         # The unprocessed tail of the outbox right now: the runbook's "is the worker keeping

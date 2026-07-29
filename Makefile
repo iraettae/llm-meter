@@ -56,5 +56,8 @@ secrets: ## gitleaks over the ENTIRE history, not just HEAD (needs a container r
 hooks: ## Install the pre-commit hooks
 	$(UV) run pre-commit install --install-hooks
 
+series:
+	$(UV) run python scripts/count_series.py
+
 clean: ## Drop caches
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .hypothesis

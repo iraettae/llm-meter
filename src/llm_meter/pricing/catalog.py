@@ -158,6 +158,11 @@ class Catalog:
     def __contains__(self, model: str) -> bool:
         return model in self._models
 
+    def model_names(self) -> tuple[str, ...]:
+        """The priced models. The `model` metric label ranges over exactly these, which is why
+        it is a bounded label and safe to expose; see the cardinality note in the README."""
+        return tuple(self._models)
+
     def pricing_for(self, model: str) -> ModelPricing:
         try:
             return self._models[model]

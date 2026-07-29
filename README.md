@@ -120,7 +120,9 @@ request and Grafana opens it in Tempo. This needs the `/metrics` endpoint to ser
 **Cardinality is counted, not asserted.** `tenant_id` is deliberately not a label on anything: a
 tenant label makes the series count grow with the customer base. The `model` label is safe
 because an unknown model is a `400` before any metric fires, so it only ever takes the catalog's
-values. The whole metric set is a fixed **~108 active series**, computed rather than guessed:
+values. The whole metric set is a fixed **108 active series**, and that number is not a claim to
+take on trust: `make series` recomputes it from the real registry, exercising every label
+combination the code can produce.
 
 | Metric | Series |
 |---|---:|
@@ -131,9 +133,11 @@ values. The whole metric set is a fixed **~108 active series**, computed rather 
 | `circuit_state` (5 models x 3 states) | 15 |
 | `outbox_rows_total` (4 outcomes) | 4 |
 | `gateway_degraded_mode`, `budget_drift_pico_usd`, `reconcile_repairs_total`, `outbox_pending_rows` | 4 |
-| **Total** | **~108** |
+| **Total** | **108** |
 
-It grows by 18 series per model added to the catalog and by 1 per new outcome. Per-customer money
+It grows by 18 series per model added to the catalog and by 1 per new outcome, also printed by
+`make series`. A test fails if a new error outcome appears without the count catching up, so the
+number cannot quietly go stale. Per-customer money
 lives in the `usage_rollup_hourly` Postgres table instead, queried by tenant. If per-tenant metrics
 were ever needed they would be shaped top-N-plus-`other`, never the raw id.
 
