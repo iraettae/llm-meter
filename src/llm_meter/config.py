@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     # Shared across instances in Redis; a trip on one protects the rest. Defaults chosen
     # against this project's own numbers (see BreakerConfig), overridable so the two-instance
     # CI job can use a short cooldown without waiting fifteen real seconds.
+    #: Off switches the breaker out of the pipeline entirely. Exists for the load comparison
+    #: (the same chaos scenario run with and without the breaker is the honest way to show
+    #: what it buys and what it costs), not as a production knob.
+    breaker_enabled: bool = True
     breaker_failure_threshold: int = Field(default=5, gt=0)
     breaker_window_seconds: int = Field(default=10, gt=0)
     breaker_cooldown_seconds: int = Field(default=15, gt=0)

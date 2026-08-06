@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-08-06
+
+The final tag: load, chaos, and the documentation that makes the numbers checkable. The
+project is complete at this tag; further work is maintenance, not features.
+
+### Added
+
+- `make load`: four scenarios (healthy, slow provider, provider 429s, clients cutting
+  streams), each with the breaker on and off. k6 drives the non-streaming path
+  (`loadtest/k6-nonstream.js`); SSE is driven by `scripts/sse_load.py`, because k6 cannot hang
+  up mid-stream on purpose and that is the behaviour under test. Raw output of every run is
+  committed under `loadtest/results/`.
+- `make chaos SCENARIO=...`: deterministic provider failure modes (429, 503, slow, slow
+  stream, stream cut, reset) through the fake provider's admin surface, which grew latency,
+  token-latency and cut controls so chaos works from behind the gateway where headers cannot
+  reach.
+- `make demo`: tenant, traffic, one deliberately cut stream, and the ledger rows to show for
+  it. `make reconcile-report`: the money story of a run (estimated vs reported per model,
+  reservation efficiency, Redis-vs-ledger drift per tenant).
+- `LLM_METER_BREAKER_ENABLED` (default on): exists so the load comparison can run the same
+  chaos with and without the breaker; the honest way to show what fast-fail buys and costs.
+- The README GIF: one real run, terminal and dashboard side by side, the p99 drop shown NEXT
+  to the circuit_open refusals that caused it, plus the Tempo screenshots of a request trace
+  and the worker's linked settlement.
+- Grafana dev defaults: anonymous role Editor (the exemplar-to-Tempo jump opens Explore, and
+  Viewer has no Explore, which dead-ended the runbook's headline flow), dark default theme.
+
+### Measured (fake provider, one laptop; the shape, not the absolutes)
+
+- One instance sustains ~19 req/s, ceilinged by argon2 key verification; p50 62ms when not
+  oversubscribed.
+- Provider-429 chaos, breaker on vs off: 25.4 vs 14.8 answered req/s, p50 3.8s vs 11.0s.
+- 273 streams cut by the client mid-stream: every one settled; worst drift $0.000000 over
+  4397 settled requests; reservation efficiency 69.1% at max_tokens=16.
+
 ## [0.4.0] - 2026-07-23
 
 Observability, built from a runbook rather than from a list of exporters. The question the whole

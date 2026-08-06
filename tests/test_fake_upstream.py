@@ -204,3 +204,33 @@ async def test_setting_the_default_back_to_200_restores_success(
 
     await client.post("/admin/failure", json={"status": 200})
     assert (await client.post("/v1/chat/completions", json=_body())).status_code == 200
+
+
+async def test_admin_can_slow_generation_and_cut_streams(client: httpx.AsyncClient) -> None:
+    """The chaos scenarios that matter for streams (slow provider, mid-stream cut) must be
+    reachable through the admin surface, because behind the gateway there are no headers."""
+    await client.post(
+        "/admin/failure", json={"status": 200, "token_latency_ms": 1, "cut_after_tokens": 3}
+    )
+
+    body = b""
+    async with client.stream(
+        "POST", "/v1/chat/completions", json=_body(max_tokens=20, stream=True)
+    ) as resp:
+        assert resp.status_code == 200
+        async for chunk in resp.aiter_bytes():
+            body += chunk
+
+    # Cut after 3 tokens: no [DONE] terminator, and far fewer chunks than requested.
+    assert b"[DONE]" not in body
+    assert body.count(b"data:") <= 3
+
+    # Reset restores healthy behaviour, including the terminator.
+    await client.post("/admin/failure", json={"status": 200})
+    body = b""
+    async with client.stream(
+        "POST", "/v1/chat/completions", json=_body(max_tokens=4, stream=True)
+    ) as resp:
+        async for chunk in resp.aiter_bytes():
+            body += chunk
+    assert b"[DONE]" in body

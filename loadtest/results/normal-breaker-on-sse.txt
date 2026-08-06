@@ -1,0 +1,6 @@
+sse_load summary (fake-upstream in this repository, not a real provider)
+  duration=20.0s concurrency=8 cut_after=0
+  requests: 363  transport_errors: 0
+  status 200: 363
+  streams: completed=363 cut=0 chunks_total=12705
+  time-to-first-chunk ms: p50=244 p95=422 p99=480 max=487 mean=255

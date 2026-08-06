@@ -24,11 +24,11 @@ A gateway to OpenAI-compatible LLM providers that answers two questions a plain 
 > decisions overrule the original plan, because checking it against 2026 reality broke it:
 > see [`docs/dependency-audit.md`](docs/dependency-audit.md).
 
-**Status: v0.4.0.** Observability is in: OpenTelemetry traces with manual money spans, a
-Prometheus metric set built from a runbook, and exemplars that jump from a p99 spike to the
-exact trace. What remains is the load and chaos tag. Nothing here claims to be
-production-ready, and every number below was measured against the fake provider in this
-repository, not against a real one.
+**Status: v0.4.1, final.** The project is complete: the money path, streaming with mid-stream
+disconnects, the outbox worker and reconciler, a shared circuit breaker, runbook-first
+observability, and the load and chaos runs below. Nothing here claims to be production-ready,
+and every number in this file was measured against the fake provider in this repository on one
+laptop, not against a real provider or real hardware.
 
 ## Why this exists
 
@@ -158,8 +158,14 @@ Written before an interviewer gets to write them for us.
 - There is a window between the Redis reservation and the Postgres `hold`. The process can die
   inside it. This is not fixed by a distributed transaction; it is fixed by the reconciler,
   which returns an abandoned hold to the tenant after **15 minutes** (the abandon cutoff, above
-  the longest legitimate stream). The tolerated steady-state drift will be published here as a
-  number once it is measured under load, in the observability tag.
+  the longest legitimate stream). Measured over the full load matrix (4397 settled requests,
+  including 273 mid-stream disconnects): worst steady-state drift **$0.000000**. The declared
+  tolerance is therefore: transient drift only while the worker drains, self-clearing within
+  **one reconciler tick (60s)**; any nonzero drift that survives a tick is an incident, not a
+  tolerance.
+- One api instance sustains about **19 req/s**, ceilinged by argon2 API-key verification
+  (~50ms CPU per request, serialised on the event loop). Scaling is horizontal instances or a
+  key cache; a key cache weakens revocation, so it is not done here.
 - While Redis is down the circuit breaker fails open: a dead provider is hammered exactly as it
   would be with no breaker, because the thing that decides is the component we allow to fail.
 - A stream is never retried after the first chunk has been handed to the client.
@@ -200,10 +206,83 @@ sweeps processed rows after two weeks. The `api` deliberately never settles Redi
 outbox row it writes in the same transaction as the ledger commit is the instruction, and the
 worker is what carries it out, so a gateway that dies mid-request cannot lose the release.
 
+## Load and chaos
+
+![make demo, then make chaos, against the live dashboard](docs/images/demo.gif)
+
+One real run, terminal and dashboard side by side, about two minutes compressed to twenty
+seconds (speed is the only edit). The provider is killed with `make chaos SCENARIO=upstream-503`;
+the breaker trips; the p99 panel drops while the outcomes panel right next to it shows the same
+requests being refused locally as `circuit_open`. That juxtaposition is deliberate: **fast-fail
+lowers latency by refusing work, so the latency drop and the refusal count belong on one
+screen.** Requests are answered fast AND the provider is spared, but a provider that recovered
+mid-cooldown would still be refused until the next probe: latency is bought with availability,
+and the breaker is a trade-off, not a win. The circuit panel shows `open` and the `half_open`
+probes; budget drift stays at zero throughout; the run ends with `make reconcile-report`.
+
+The trace the exemplars jump to, and the linked settlement from the worker:
+
+![a request trace in Tempo: budget.reserve, the ledger writes, provider.call](docs/images/tempo-trace.png)
+
+![the worker's budget.commit, its own trace, linked back to the request](docs/images/tempo-linked-commit.png)
+
+### The load numbers, and what they cost to believe
+
+`make load` runs four scenarios (healthy, slow provider, provider 429s, clients cutting
+streams), each with the breaker on and off; the raw output of every run is committed under
+[`loadtest/results/`](loadtest/results/), so every number below can be traced to its file.
+k6 drives the non-streaming path. **SSE is driven by
+[`scripts/sse_load.py`](scripts/sse_load.py) instead, because k6's HTTP client buffers bodies
+and cannot hang up mid-stream on purpose**, and hanging up mid-stream is the exact behaviour
+this project's headline guarantee is about.
+
+Measured on a laptop, one api instance in a VM, against the fake provider. The absolute
+numbers are meaningless outside this repository; the shape is the story.
+
+- **Sustained capacity is about 19 requests/s on one instance**, and the ceiling is argon2:
+  every request verifies its API key at ~50ms of CPU, which serialises on one event loop. The
+  k6 runs at 40 req/s oversubscribe it and queue (p50 climbs to seconds); at 12 req/s the
+  gateway answers at **p50 = 62ms** (`normal-at-capacity-rate12-k6.txt`). Scaling past this is
+  horizontal (more instances behind one Redis, which the breaker and budget already share) or
+  an API-key cache, and a key cache weakens revocation; neither is done here, and that is a
+  choice, not an accident.
+- **Provider 429s, breaker on vs off:** 25.4 vs 14.8 answered req/s, p50 3.8s vs 11.0s under
+  the same oversubscribed arrival rate. Fast local refusals drain the queue that provider
+  round trips build.
+- **Streams:** 363 completed streams in 20s at concurrency 8, time-to-first-chunk p50 244ms.
+  In the cut scenario **273 streams were all hung up two chunks in, and every one of them
+  settled**: the reconcile report after the whole matrix shows worst drift **$0.000000** across
+  every tenant, with one tenant still holding $0.004568 reserved because the worker was
+  mid-drain when the report ran, which is lag, not loss
+  ([`reconcile-report.txt`](loadtest/results/reconcile-report.txt)).
+- **Money over the matrix:** 4397 settled requests, $1.236612 charged against $1.790682
+  reserved, reservation efficiency 69.1% at `max_tokens=16`. The efficiency number is why
+  `default_max_tokens` is a per-tenant knob: the reserve is the whole output budget, and a
+  tenant needs that much headroom under their cap to be admitted.
+
+`make chaos SCENARIO=...` switches the provider failure by hand (`upstream-429`,
+`upstream-503`, `slow-provider`, `slow-stream`, `stream-cut`, `reset`), and `make demo` is the
+two-minute tour: tenant, traffic, a cut stream, and the ledger rows to show for it.
+
 ## Prior art
 
-Not yet: written before the Prior-art tag, and it will not contain the phrase "nothing like
-this exists".
+Plenty like this exists, and choosing this project anyway was the point: it is a depth
+exercise, not a market gap.
+
+- [LiteLLM](https://github.com/BerriAI/litellm) is the production answer if you need routing
+  across a hundred providers with fallbacks, virtual keys and a spend dashboard. It is breadth;
+  this is one path, instrumented to the pico-dollar. If you are choosing a tool rather than
+  reading code, choose LiteLLM.
+- API gateways with LLM plugins (Kong AI Gateway, Envoy AI Gateway) solve rate limiting and
+  token quotas at the proxy layer, but their unit of account is the request or the token, not
+  reserved-then-settled money with an append-only audit trail.
+- Usage-metering services (OpenMeter, Lago) do the billing half without the enforcement half:
+  they meter what happened, they do not return a `402` before the provider is called.
+
+What this repository adds over all three is the thing interviews ask about: the two-phase
+money path (reserve, hold, settle) across two storages with a declared CAP compromise, the
+mid-stream disconnect guarantee proven against a real server, and settlement in another
+process linked back to the request's trace.
 
 ## Running the tests
 

@@ -15,8 +15,8 @@ raw "I did this in N hours".
 | 2 | v0.2.0: SSE streaming with cancellation | 26 | ~5.5 |
 | 3 | v0.3.0: worker, outbox, reconciler, breaker | 22 | ~7.5 |
 | 4 | v0.4.0: observability | 26 | ~7.0 |
-| 5 | v0.4.1: load and documentation | 16 | |
-| | **Total** | **130** | |
+| 5 | v0.4.1: load and documentation | 16 | ~5.5 |
+| | **Total** | **130** | **~42.5** |
 
 ## Log
 
@@ -106,7 +106,7 @@ v0.1.0 is tagged and the CI is green on all five jobs.
 | the disconnect test on a real uvicorn | 1.1 | the pool assertion was wrong first: an idle keep-alive connection is not a leak |
 | ADR 0006, README, changelog | 0.5 | |
 | structlog config leaking between tests | 0.3 | a test that passed alone and failed in the suite |
-| **Phase 2 total** | **~5.5** | estimate 12 |
+| **Phase 2 total** | **~5.5** | estimate 26 |
 
 The hour that mattered was the one spent proving the mechanism rather than assuming it.
 `httpx.ASGITransport` has no socket, so under it there is no disconnect to detect and the
@@ -163,3 +163,25 @@ ARQ did. It did not, but that is a fact proved with the resolver, not an assumpt
 scare in verification was self-inflicted: Tempo answered nothing on `localhost:3200` because I
 never published its port, and it does not need to be published (Grafana reaches it in-network).
 The traces had been landing the whole time.
+
+## Phase 5: load, chaos, the final tag (v0.4.1)
+
+| Work | Hours | Note |
+|---|---|---|
+| chaos admin surface on the fake provider + tests, breaker toggle | 0.7 | headers cannot reach a provider behind the gateway |
+| k6 scenario + the SSE load driver | 0.9 | k6 cannot hang up mid-stream, which is the behaviour under test |
+| demo, chaos, reconcile-report scripts + Make targets | 0.9 | the demo's first-run timeout was tiktoken downloading its vocabulary in the container |
+| the load matrix run + raw results committed | 0.8 | the normal scenario saturated at RATE=40 and became the capacity finding |
+| Tempo screenshots + the GIF (vhs + frame capture + ffmpeg) | 1.2 | both halves record the same real run; speed is the only edit |
+| README load section, prior art, measured limitations, changelog, worklog | 1.0 | every number traces to a file in loadtest/results/ |
+| **Phase 5 total** | **~5.5** | estimate 16 |
+
+The estimate misses, final: 130 planned, ~42.5 actual. The gap is not padding in the plan; it is
+that the plan priced debugging-by-hand and the build here paid mostly in verification instead
+(every load-bearing claim got a red-state demonstration, which is cheaper than the debugging it
+replaces). Where reality pushed back it was never where the plan expected: the container
+runtime, a resolver conflict, an event-loop-blocking hash, a flaky CI probe.
+
+The find of the phase: the gateway's own capacity ceiling is argon2 key verification, ~50ms of
+event-loop CPU per request, which saturates one instance near 19 req/s. A key cache would fix
+it and weaken revocation; the limitation is documented instead of papered over.

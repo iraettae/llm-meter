@@ -1,0 +1,29 @@
+time="2026-08-06T00:21:56+03:00" level=warning msg="Insufficient VUs, reached 200 active VUs and cannot initialize more" executor=constant-arrival-rate scenario=steady
+
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 950     25.366563/s
+    checks_succeeded...: 100.00% 950 out of 950
+    checks_failed......: 0.00%   0 out of 950
+
+    ✓ got a definite answer (2xx/4xx/5xx, not a transport error)
+
+    CUSTOM
+    gateway_status.......: 950     25.366563/s
+
+    HTTP
+    http_req_duration....: avg=4.76s p(50)=3.78s p(95)=13.29s p(99)=18.04s max=22.09s
+    http_req_failed......: 100.00% 950 out of 950
+    http_reqs............: 950     25.366563/s
+
+    EXECUTION
+    dropped_iterations...: 251     6.702113/s
+    iteration_duration...: avg=4.76s p(50)=3.78s p(95)=13.29s p(99)=18.04s max=22.09s
+    iterations...........: 950     25.366563/s
+    vus..................: 10      min=10         max=200
+    vus_max..............: 200     min=40         max=200
+
+    NETWORK
+    data_received........: 231 kB  6.2 kB/s
+    data_sent............: 326 kB  8.7 kB/s
