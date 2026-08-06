@@ -28,3 +28,10 @@ load/out/
 
 # macOS
 .DS_Store
+
+# GIF build intermediates (the committed artifact is docs/images/demo.gif; the tape and
+# scripts that produce it are committed, their outputs are not)
+loadtest/gif/frames/
+loadtest/gif/*.mp4
+loadtest/gif/capture.log
+loadtest/gif/stop

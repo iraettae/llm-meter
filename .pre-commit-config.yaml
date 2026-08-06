@@ -9,6 +9,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-added-large-files
+        # The one deliberate large binary: the README demo GIF (~4MB), a recording of a real
+        # run. Everything else keeps the default 500KB guard.
+        exclude: ^docs/images/demo\.gif$
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml

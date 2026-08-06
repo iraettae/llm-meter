@@ -66,6 +66,9 @@ services:
       LLM_METER_DATABASE_URL: postgresql+asyncpg://llm_meter:llm_meter@postgres:5432/llm_meter
       LLM_METER_REDIS_URL: redis://redis:6379/0
       LLM_METER_UPSTREAM_BASE_URL: http://fake-upstream:9000/v1
+      # For the load comparison only (loadtest/run.sh restarts the api with this off to show
+      # what the breaker buys and costs); production default is on.
+      LLM_METER_BREAKER_ENABLED: ${LLM_METER_BREAKER_ENABLED:-true}
       # Traces to the collector over OTLP/HTTP. The presence of the endpoint is what makes the
       # app install the exporter (configure_tracing no-ops the exporter when it is unset).
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
@@ -154,8 +157,12 @@ services:
     image: grafana/grafana:13.1.1
     environment:
       GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_DEFAULT_THEME: dark
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # Editor, not Viewer: the exemplar's "View trace in Tempo" jump opens Explore, and
+      # Viewer has no Explore access, which would dead-end the runbook's headline flow for
+      # anyone running the demo. Dev-only, like the fixed admin password above.
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro

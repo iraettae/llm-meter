@@ -128,7 +128,15 @@ def _sse(chunk: dict[str, Any]) -> bytes:
 
 
 class AdminFailure(BaseModel):
+    """The chaos control surface: defaults applied to every request that does not carry its
+    own failure headers. Each field mirrors one header from `failures.py`, because chaos run
+    through the gateway cannot use headers (the gateway does not forward them upstream)."""
+
     status: int = 200
+    latency_ms: int = 0
+    token_latency_ms: int = 0
+    cut_after_tokens: int | None = None
+    retry_after: str | None = None
 
 
 class AdminStats(BaseModel):
@@ -147,7 +155,7 @@ class _AdminState:
     """
 
     def __init__(self) -> None:
-        self.default_status = 200
+        self.defaults = AdminFailure()
         #: Every request that reached generation, i.e. was not short-circuited by a failure
         #: BEFORE the provider would have done work. This is what "the provider was hit"
         #: means, and it is the number the breaker job asserts is exactly one during half-open.
@@ -164,15 +172,17 @@ def create_app() -> FastAPI:
 
     @app.post("/admin/failure")
     async def set_failure(body: AdminFailure) -> AdminStats:
-        """Set the default status every completion returns, and reset the hit counter. Not an
-        OpenAI endpoint; a test-only control surface that a real provider would not have."""
-        admin.default_status = body.status
+        """Set the default failure behaviour and reset the hit counter. Not an OpenAI
+        endpoint; a test-only control surface that a real provider would not have. Unset
+        fields fall back to their healthy defaults, so posting {"status": 200} is a full
+        reset, not a partial one."""
+        admin.defaults = body
         admin.hits = 0
-        return AdminStats(hits=admin.hits, default_status=admin.default_status)
+        return AdminStats(hits=admin.hits, default_status=admin.defaults.status)
 
     @app.get("/admin/stats")
     async def stats() -> AdminStats:
-        return AdminStats(hits=admin.hits, default_status=admin.default_status)
+        return AdminStats(hits=admin.hits, default_status=admin.defaults.status)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(req: ChatCompletionRequest, request: Request) -> Response:
@@ -182,9 +192,19 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
 
         # A per-request header wins over the admin default, so the header-driven tests are
-        # unaffected. Only when no header asked for a status does the default apply.
-        if spec.status == 200 and admin.default_status != 200:
-            spec = replace(spec, status=admin.default_status)
+        # unaffected. Only fields the request did not set fall back to the admin defaults,
+        # which is what lets chaos scenarios reach a provider hidden behind the gateway.
+        d = admin.defaults
+        spec = replace(
+            spec,
+            status=spec.status if spec.status != 200 else d.status,
+            latency_ms=spec.latency_ms or d.latency_ms,
+            token_latency_ms=spec.token_latency_ms or d.token_latency_ms,
+            cut_after_tokens=(
+                spec.cut_after_tokens if spec.cut_after_tokens is not None else d.cut_after_tokens
+            ),
+            retry_after=spec.retry_after or d.retry_after,
+        )
 
         # Counted before the failure branch: an injected 503 still means a request reached the
         # provider and would have cost a real connection. This is the number the breaker

@@ -1,0 +1,4 @@
+    checks_succeeded...: 100.00% 346 out of 346
+    http_req_duration..............: avg=792.41ms p(50)=61.91ms p(95)=4.94s p(99)=5.69s max=6.17s
+    dropped_iterations.............: 15     0.498983/s
+    iterations.....................: 346    11.509881/s

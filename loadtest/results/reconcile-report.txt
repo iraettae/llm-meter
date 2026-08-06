@@ -1,0 +1,32 @@
+reconcile report  (fake-upstream in this repository, not production)
+
+settled requests (hourly rollups): 4397
+settled cost (hourly rollups):     $1.236612
+
+per model, from the ledger (estimated = holds, reported = commits):
+  model              requests      estimated       reported efficiency
+  gpt-5.4                4397      $1.790682      $1.236612     69.1%
+  TOTAL                            $1.790682      $1.236612     69.1%
+
+  reading it: efficiency far below 100% means the pessimistic reserve (prompt + full max_tokens)
+  is much larger than real usage; the refund returns the difference, but a tenant needs that
+  much headroom below their cap to be admitted.
+
+Redis counters vs the ledger (the drift the reconciler bounds):
+  tenant 000164f4...  redis_used=$0.001463  ledger_committed=$0.001463  drift=$0.000000  still_reserved=$0.000000
+  tenant 1658d32b...  redis_used=$0.000063  ledger_committed=$0.000063  drift=$0.000000  still_reserved=$0.000000
+  tenant 231c29d2...  redis_used=$0.330220  ledger_committed=$0.330220  drift=$0.000000  still_reserved=$0.000000
+  tenant 3ecef021...  redis_used=$0.173770  ledger_committed=$0.173770  drift=$0.000000  still_reserved=$0.000000
+  tenant 40884977...  redis_used=$0.000000  ledger_committed=$0.000000  drift=$0.000000  still_reserved=$0.000000
+  tenant 5d4b4329...  redis_used=$0.000188  ledger_committed=$0.000188  drift=$0.000000  still_reserved=$0.000000
+  tenant 750447af...  redis_used=$0.144360  ledger_committed=$0.144360  drift=$0.000000  still_reserved=$0.000000
+  tenant 77011940...  redis_used=$0.000000  ledger_committed=$0.000000  drift=$0.000000  still_reserved=$0.000000
+  tenant 96d3a27a...  redis_used=$0.337370  ledger_committed=$0.337370  drift=$0.000000  still_reserved=$0.000000
+  tenant 9b6c6521...  redis_used=$0.136235  ledger_committed=$0.136235  drift=$0.000000  still_reserved=$0.000000
+  tenant caa3af45...  redis_used=$0.000000  ledger_committed=$0.000000  drift=$0.000000  still_reserved=$0.000000
+  tenant cdb4d8bb...  redis_used=$0.112945  ledger_committed=$0.112945  drift=$0.000000  still_reserved=$0.004568   <- nonzero
+
+worst |drift|: $0.000000
+  a nonzero drift or reservation right after a run is usually the worker mid-drain (lag, not loss);
+  one that survives a reconciler tick (60s) is a bug. The still_reserved column drains to zero
+  as the outbox empties.

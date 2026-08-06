@@ -67,8 +67,8 @@ _pipeline = GatewayPipeline(
     # Passing it twice rather than defaulting the streaming one is deliberate: the pipeline
     # refuses to stream without it, and a v0.2.0 build shipped with this argument missing.
     # Every stream returned a 500 in production while the whole test suite stayed green,
-    # because the tests assembled their own pipeline. `test_compose_stack.py` now drives a
-    # stream through THIS module so the omission cannot come back.
+    # because the tests assembled their own pipeline. `tests/test_wiring.py` now inspects the
+    # pipeline THIS module builds, so the omission cannot come back.
     streaming_upstream=_upstream,
     breaker=CircuitBreaker(
         _redis,
@@ -79,7 +79,9 @@ _pipeline = GatewayPipeline(
             probe_ttl_seconds=_settings.breaker_probe_ttl_seconds,
         ),
         metrics=_metrics,
-    ),
+    )
+    if _settings.breaker_enabled
+    else None,
     breaker_cooldown_hint_seconds=_settings.breaker_cooldown_seconds,
     metrics=_metrics,
 )

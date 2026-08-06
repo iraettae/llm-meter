@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help sync lock lint fmt typecheck test test-unit test-integration check secrets hooks clean
+.PHONY: help sync lock lint fmt typecheck test test-unit test-integration check secrets hooks clean series demo chaos reconcile-report load
 
 UV ?= uv
 GITLEAKS_VERSION ?= v8.30.1
@@ -56,8 +56,21 @@ secrets: ## gitleaks over the ENTIRE history, not just HEAD (needs a container r
 hooks: ## Install the pre-commit hooks
 	$(UV) run pre-commit install --install-hooks
 
-series:
+series: ## Recompute the Prometheus series count the README publishes
 	$(UV) run python scripts/count_series.py
+
+demo: ## Bring the stack up, create a demo tenant, send traffic, show the ledger
+	docker compose up -d --wait
+	$(UV) run python scripts/demo.py
+
+chaos: ## Put the fake provider into a failure mode: make chaos SCENARIO=upstream-503
+	$(UV) run python scripts/chaos.py $(SCENARIO)
+
+reconcile-report: ## The money story of a run: estimated vs reported, drift vs Redis
+	$(UV) run python scripts/reconcile_report.py
+
+load: ## Run all four load scenarios, breaker on and off; raw output to loadtest/results/
+	bash loadtest/run.sh
 
 clean: ## Drop caches
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .hypothesis
